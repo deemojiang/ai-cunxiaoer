@@ -17,6 +17,7 @@ export default function MyPage() {
       const o = await post<Order>('/orders/' + id + '/action', { action, rating });
       setDetail(o);
       setOrders(await api.orders());
+      setUser(await api.me());
       show('操作成功');
     } catch (e) {
       show(String(e));
@@ -69,7 +70,10 @@ export default function MyPage() {
             <span>5G 100%</span>
           </div>
           <div className="navbar">
-            <button className="back-btn show" onClick={() => (detail || id ? nav('/my') : nav('/'))}>
+            <button
+              className="back-btn show"
+              onClick={() => (detail || id ? nav('/my') : nav('/'))}
+            >
               ‹
             </button>
             <div className="avatar"></div>
@@ -137,7 +141,9 @@ export default function MyPage() {
                   </button>
                 ))}
                 {!list.length && (
-                  <div style={{ textAlign: 'center', color: '#8a8a8a', padding: 40 }}>暂无此类记录</div>
+                  <div style={{ textAlign: 'center', color: '#8a8a8a', padding: 40 }}>
+                    暂无此类记录
+                  </div>
                 )}
               </div>
             )}
@@ -165,7 +171,22 @@ export default function MyPage() {
                       </div>
                     ))}
                   </div>
-                  {detail.photo && <img src={detail.photo} style={{ width: '100%' }} alt="我的附件" />}
+                  {detail.service === 'skill' && detail.status === 'ok' && !detail.cancelled && (
+                    <div className="admin-card">
+                      <h3>培训结业证明 · 演示</h3>
+                      <p>
+                        {detail.detail.rows.find((r) => r[0] === '姓名')?.[1]} 已完成 {detail.type}{' '}
+                        培训。
+                      </p>
+                      <p>记录编号 PX-{detail.no} · 仅供演示，无认证效力</p>
+                      <button className="btn" onClick={() => window.print()}>
+                        打印或保存为 PDF
+                      </button>
+                    </div>
+                  )}
+                  {detail.photo && (
+                    <img src={detail.photo} style={{ width: '100%' }} alt="我的附件" />
+                  )}
                   {detail.status === 'wait' && (
                     <button className="btn" onClick={() => update('cancel')}>
                       撤回申请
@@ -198,7 +219,10 @@ export default function MyPage() {
                   </div>
                 </div>
                 <div className="options flat" style={{ marginTop: 14 }}>
-                  <Link className="opt" to={`/?q=${encodeURIComponent(detail.no + '进度怎么样了')}`}>
+                  <Link
+                    className="opt"
+                    to={`/?q=${encodeURIComponent(detail.no + '进度怎么样了')}`}
+                  >
                     💬 问 AI 查进度
                   </Link>
                   <div className="opt" onClick={() => nav('/')}>

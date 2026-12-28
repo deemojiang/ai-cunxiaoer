@@ -12,7 +12,8 @@ function admin(req: Request, res: Response, next: NextFunction) {
   next();
 }
 const fail = (res: Response, error: string, code = 400) => res.status(code).json({ error });
-const valid = (v: unknown, n = 240): v is string => typeof v === 'string' && !!v.trim() && v.length <= n;
+const valid = (v: unknown, n = 240): v is string =>
+  typeof v === 'string' && !!v.trim() && v.length <= n;
 const mine = (db: Db, res: Response) => db.orders.filter((o) => o.userId === res.locals.uid);
 const balance = (os: Order[]) => os.reduce((n, o) => n + (o.points || 0), 0);
 function catalog(db: Db) {
@@ -72,6 +73,19 @@ function create(req: Request, res: Response) {
   if (fields.反馈方式 === '实名' && !/^1\d{10}$/.test(answers.联系电话 || ''))
     return fail(res, '请填写手机号');
   if (fields.反馈方式 === '实名') fields.联系电话 = String(answers.联系电话);
+  const publicListing =
+    key === 'sell'
+      ? [fields.商品名称, fields.规格]
+      : key === 'help'
+        ? [fields.公开标题, fields.公开说明]
+        : key === 'landlord' && fields.登记类型 === '房源发布'
+          ? [fields.房屋位置, fields.租约说明]
+          : [];
+  if (
+    publicListing.length &&
+    (publicListing[0].length > 80 || publicListing.some((t) => /\d{7,}/.test(t)))
+  )
+    return fail(res, '公开标题限80字，请勿公开个人号码');
   const rows = Object.entries(fields);
   const resource = f.resource
     ? db.resources.find((x) => x.id === resourceId && x.key === key && visible(x))
@@ -97,7 +111,8 @@ function create(req: Request, res: Response) {
     !['meal', 'buy', 'redeem'].includes(key)
   )
     return fail(res, '已登记，请勿重复提交', 409);
-  if (key === 'redeem' && resource && balance(own) < resource.points) return fail(res, '积分不足', 409);
+  if (key === 'redeem' && resource && balance(own) < resource.points)
+    return fail(res, '积分不足', 409);
   if (own.filter((o) => o.status !== 'ok').length >= 50) return fail(res, '待处理事项过多', 429);
   if (resource) {
     resource.capacity -= count;
@@ -147,7 +162,11 @@ export function register(app: Express) {
     const id = req.get('X-Resident');
     if (id && /^[a-f0-9-]{36}$/.test(id)) res.locals.uid = hash(id).toString('hex');
     if (!res.locals.uid) res.locals.uid = uuid();
-    if (/^\/(orders|me)(\/|$)/i.test(req.path) && res.locals.uid.length !== 64 && req.method !== 'PATCH')
+    if (
+      /^\/(orders|me)(\/|$)/i.test(req.path) &&
+      res.locals.uid.length !== 64 &&
+      req.method !== 'PATCH'
+    )
       return fail(res, '需要本机身份', 403);
     next();
   });
@@ -252,6 +271,10 @@ export function register(app: Express) {
     saveDb(db);
     res.json(o);
   });
+  app.get('/api/admin/metrics', (_, res) => {
+    const rows = loadDb().orders.filter((o) => o.time.startsWith(localDay()));
+    res.json({ today: new Set(rows.map((o) => o.userId)).size });
+  });
   app.get('/api/admin/orders', (_, res) =>
     res.json(
       loadDb()
@@ -283,17 +306,28 @@ export function register(app: Express) {
       if (r && ['volunteer', 'event', 'skill'].includes(r.key)) o.points = r.points;
       if (o.fields?.类型 === '好人好事') o.points = 1;
       if (o.service === 'skill') o.detail.rows.push(['培训记录编号', 'PX-' + o.no]);
-      if (o.fields && ['sell', 'help'].includes(o.service || '')) {
+      if (r?.owner && o.fields && ['buy', 'assist', 'rent'].includes(r.key)) {
+        const original = db.orders.find((x) => x.publishedId === r.id && x.userId === r.owner);
+        const text = o.fields.给卖家的留言 || o.fields.留言 || '有看房需求，请联系村委';
+        if (original) log(original, '收到回应 · ' + text.replace(/\d{7,}/g, '[号码已隐藏]'));
+      }
+      if (
+        o.fields &&
+        (['sell', 'help'].includes(o.service || '') ||
+          (o.service === 'landlord' && o.fields.登记类型 === '房源发布'))
+      ) {
         const f = o.fields,
-          sell = o.service === 'sell';
+          sell = o.service === 'sell',
+          rent = o.service === 'landlord';
+        o.publishedId = uuid();
         db.resources.unshift({
-          id: uuid(),
+          id: o.publishedId,
           owner: o.userId,
-          key: sell ? 'buy' : 'assist',
+          key: rent ? 'rent' : sell ? 'buy' : 'assist',
           date: '',
           active: true,
-          title: sell ? f.商品名称 : f.公开标题,
-          description: sell ? f.规格 : f.公开说明,
+          title: rent ? f.房屋位置 : sell ? f.商品名称 : f.公开标题,
+          description: rent ? f.租约说明 : sell ? f.规格 : f.公开说明,
           capacity: sell ? Number(f.数量) : 1,
           price: sell ? Number(f['单价（元）']) : 0,
           points: 0,
@@ -340,7 +374,9 @@ export function register(app: Express) {
     saveDb(db);
     res.json(s);
   });
-  app.get('/api/admin/resources', (_, res) => res.json(loadDb().resources.map(({ owner, ...r }) => r)));
+  app.get('/api/admin/resources', (_, res) =>
+    res.json(loadDb().resources.map(({ owner, ...r }) => r)),
+  );
   app.post('/api/admin/resources', (req, res) => {
     const db = loadDb(),
       { key, title, description, capacity, date, points, price, id, active } = req.body || {};
@@ -398,7 +434,9 @@ export function register(app: Express) {
       ) ||
       !Array.isArray(v.cadres) ||
       !Array.isArray(v.grids) ||
-      !v.cadres.every((c: any) => valid(c?.name) && valid(c.role) && valid(c.phone) && valid(c.av)) ||
+      !v.cadres.every(
+        (c: any) => valid(c?.name) && valid(c.role) && valid(c.phone) && valid(c.av),
+      ) ||
       !v.grids.every((g: any) => valid(g?.name) && valid(g.lead) && valid(g.households))
     )
       return fail(res, '村务字段不完整');

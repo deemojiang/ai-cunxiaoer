@@ -30,16 +30,17 @@ const keywords: Record<string, RegExp> = {
   landlord: /房东|退租|登记租客|出租房间/,
   rent: /租房|房源/,
   visitor: /导游|景点|旅游|停车|民宿/,
-  buy: /购买|想买|商城|买点|特产/,
+  buy: /购买|想买|商城|买点|特产|手工艺|绣娘|银匠/,
   assist: /我来帮|帮别人|闲置交换/,
   hall: /礼堂|宴席|厨师|办酒/,
   meal: /订餐|午饭|晚饭/,
-  policy: /创业|政策|补贴/,
+  help: /搬家具|帮我搬|寻求帮助|创业求助|发布闲置/,
+  policy: /政策|补贴/,
   village: /村情|村委|村规|村支书|村干部|村里有什么/,
   problem: /反映问题|上报问题|安全隐患|漏电|道路破损/,
   repair: /设施报修/,
   job: /找活干|招聘/,
-  health: /健康咨询/,
+  health: /健康咨询|血压|不舒服/,
 };
 const read = <T,>(key: string, init: T): T => {
   try {
@@ -217,7 +218,13 @@ export default function ChatPage() {
     remember(k);
     say(q || f.name, true);
     setDraft({ key: k, values: {}, requestId: crypto.randomUUID() });
-    stage(1);
+    stage(2);
+    if (k === 'landlord') {
+      say(
+        '可登记租客、变更租约或申请退租，请勿填写证件号码。选择房源发布时，审核通过后房屋位置和租约说明将公开，请使用概略位置。',
+      );
+      return;
+    }
     if (k === 'health') {
       say(
         '这里只能提供就医导引，不能诊断或开药。如有紧急情况，请立即联系当地急救服务。可选择医疗挂号，或登记回电需求。',
@@ -272,9 +279,11 @@ export default function ChatPage() {
           '处理。' +
           (k === 'medical'
             ? '仅登记协调意向，不代表医院挂号成功。'
-            : k === 'sell' || k === 'help'
-              ? '通过审核后展示商品或互助信息，公开内容请勿填写个人资料。'
-              : ''),
+            : k === 'buy' || k === 'assist'
+              ? '办理完成后留言会转给发布人，请勿留下个人信息。'
+              : k === 'sell' || k === 'help'
+                ? '通过审核后展示商品或互助信息，公开内容请勿填写个人资料。'
+                : ''),
       );
   }
   function answer(v: string) {
@@ -378,7 +387,8 @@ export default function ChatPage() {
           os = await api.orders();
         if (id !== run.current) return;
         const o = no ? os.find((x) => x.no === no) : os.find((x) => x.status !== 'ok') || os[0];
-        if (o) say([o.title, o.no, o.statusText, o.detail.timeline.at(-1)?.txt].join('\n'), false, o.id);
+        if (o)
+          say([o.title, o.no, o.statusText, o.detail.timeline.at(-1)?.txt].join('\n'), false, o.id);
         else say(no ? '本机未找到该工单。' : '暂无工单。');
         return;
       }
@@ -433,7 +443,9 @@ export default function ChatPage() {
   }
   async function model() {
     if (
-      !window.confirm('仅将本次问题或所选照片发送至部署方配置的外部模型服务。请勿包含个人信息。继续吗？')
+      !window.confirm(
+        '仅将本次问题或所选照片发送至部署方配置的外部模型服务。请勿包含个人信息。继续吗？',
+      )
     )
       return;
     const id = run.current;
@@ -515,9 +527,20 @@ export default function ChatPage() {
       { timeout: 6000 },
     );
   }
-  const matches = resources.filter(
-    (r) => r.key === draft?.key && (r.title + r.description + r.date).includes(filter),
-  );
+  const words = lines.filter((m) => m.user).at(-1)?.text || '';
+  const score = (r: Resource) => {
+    const info = r.title + r.description;
+    return Array.from(
+      new Set(
+        words.match(
+          /采摘|客服|电商|养殖|种植|手工|摄影|茶叶|板栗|导游|保洁|家政|餐饮|驾驶|打包|直播|民宿/g,
+        ) || [],
+      ),
+    ).filter((w) => info.includes(w)).length;
+  };
+  const matches = resources
+    .filter((r) => r.key === draft?.key && (r.title + r.description + r.date).includes(filter))
+    .sort((a, b) => score(b) - score(a));
   const controls = (keys: string[]) => (
     <div className="options">
       {keys
@@ -529,7 +552,7 @@ export default function ChatPage() {
         ))}
     </div>
   );
-  const paused = busy || (!!draft && step !== 3) || !!choosing;
+  const paused = busy || (step >= 4 && !!draft) || (step === 3 && !!choosing);
 
   return (
     <div className="app-shell village-shell">
@@ -700,7 +723,7 @@ export default function ChatPage() {
                 </div>
               </div>
             ))}
-            {!home && notice && (
+            {!home && notice?.startsWith('您设置的') && (
               <Link className="morelink" to="/my">
                 {notice}
               </Link>
@@ -740,7 +763,7 @@ export default function ChatPage() {
             {!home && !draft && !busy && controls(['manual', 'village'])}
             {draft && form && (
               <div className="pick">
-                {step === 1 && (
+                {step === 2 && (
                   <>
                     {draft.key === 'health' && controls(['medical'])}
                     {draft.key === 'policy' &&
@@ -768,6 +791,9 @@ export default function ChatPage() {
                 {step === 3 && choosing && (
                   <>
                     <h3>选择资源 · 演示排期</h3>
+                    {draft.key === 'job' && (
+                      <p>输入擅长的技能筛选岗位，登记后由村委按授权范围对接。</p>
+                    )}
                     <input
                       placeholder="按日期、名称或技能筛选"
                       value={filter}
@@ -786,6 +812,7 @@ export default function ChatPage() {
                         }}
                       >
                         <b>
+                          {score(r) > 0 && '匹配 · '}
                           {r.date} {r.title} · 余 {r.capacity}
                         </b>
                         <span>
@@ -872,7 +899,13 @@ export default function ChatPage() {
               onKeyDown={(e) => {
                 if (!e.nativeEvent.isComposing && e.key === 'Enter') sendText(text);
               }}
-              placeholder={paused ? '请在上方选择' : current ? '请输入' + current : '有事问村小二…'}
+              placeholder={
+                paused
+                  ? '请在上方选择'
+                  : step === 3 && current
+                    ? '请输入' + current
+                    : '有事问村小二…'
+              }
               disabled={paused}
               enterKeyHint="send"
             />
@@ -936,9 +969,12 @@ export default function ChatPage() {
                 const live = docs.find((k) => k.id === x.id);
                 return (
                   <p key={x.id}>
-                    {x.title} · {live ? (live.content === x.content ? '已收藏' : '有更新') : '已下架'}{' '}
+                    {x.title} ·{' '}
+                    {live ? (live.content === x.content ? '已收藏' : '有更新') : '已下架'}{' '}
                     {live?.content}
-                    <button onClick={() => bookmark((a) => a.filter((k) => k.id !== x.id))}>移除</button>
+                    <button onClick={() => bookmark((a) => a.filter((k) => k.id !== x.id))}>
+                      移除
+                    </button>
                   </p>
                 );
               })}

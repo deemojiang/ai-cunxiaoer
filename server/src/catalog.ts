@@ -150,16 +150,25 @@ export function samples() {
     10,
   );
   add('buy', '当季特产 · 板栗', '合作社示例 · 500 克/袋，线下结算', 15, 0, -1, 16);
+  add('buy', '手工艺 · 绣娘作品展', '示例刺绣香囊，村集市自提。', 6, 0, -1, 25);
   add('assist', '借用手推车', '邻里互助 · 有空闲推车的邻居可留言。', 1);
   for (let i = 0; i < 2; i++)
     for (const t of ['午餐', '晚餐'])
-      add('meal', t + ' · 时蔬、豆腐、米饭', '食堂示例菜单 · 如有忌口请先和食堂确认。', 50, 0, i, 10);
+      add(
+        'meal',
+        t + ' · 时蔬、豆腐、米饭',
+        '食堂示例菜单 · 如有忌口请先和食堂确认。',
+        50,
+        0,
+        i,
+        10,
+      );
   for (let i = 1; i <= 7; i++) {
     for (const t of ['午场', '晚场'])
       add(
         'hall',
         '文化礼堂 · ' + t,
-        '主厨及帮厨随场预留，示例工费 600 元，家宴套餐每桌 800 元，可申请换菜。',
+        '主厨甲 400 元、帮厨乙 200 元随场预留。喜宴 10 道 800 元/桌，白事 8 道 600 元/桌，换菜或增减道数请写入套餐调整，最终以村委确认为准。',
         1,
         0,
         i,
@@ -176,13 +185,15 @@ export function validate(form: Form, raw: Record<string, unknown>) {
     const v = typeof raw?.[k] === 'string' ? (raw[k] as string).trim() : '';
     if (!v || v.length > 240 || (form.choices[k] && !form.choices[k].includes(v)))
       throw Error('请核对' + k);
-    if (k === contact && !/^(1\d{10}|0\d{2,3}-?\d{7,8})$/.test(v)) throw Error('请填写正确联系电话');
+    if (k === contact && !/^(1\d{10}|0\d{2,3}-?\d{7,8})$/.test(v))
+      throw Error('请填写正确联系电话');
     if (
       ['数量', '桌数', '年龄'].includes(k) &&
       (!/^[1-9]\d{0,3}$/.test(v) || (k === '年龄' && +v > 120))
     )
       throw Error(k + '超出范围');
-    if (k === '单价（元）' && (!/^\d{1,6}(\.\d{1,2})?$/.test(v) || +v <= 0)) throw Error('单价无效');
+    if (k === '单价（元）' && (!/^\d{1,6}(\.\d{1,2})?$/.test(v) || +v <= 0))
+      throw Error('单价无效');
     if (k === '希望办理日期' && (!isDay(v) || v < localDay()))
       throw Error('请填写今天或之后的日期 YYYY-MM-DD');
     if (/赌博招募|出售毒品|代办假证/.test(v)) throw Error('信息包含禁止发布的内容');

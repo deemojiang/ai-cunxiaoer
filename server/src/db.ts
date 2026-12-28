@@ -16,6 +16,7 @@ export type Order = {
   userId: string;
   service?: string;
   resourceId?: string;
+  publishedId?: string;
   requestId?: string;
   photo?: string;
   priority?: boolean;
@@ -50,7 +51,13 @@ export type ServiceItem = {
 
 export type Cadre = { av: string; name: string; role: string; phone: string };
 export type Grid = { name: string; lead: string; households: string };
-export type Knowledge = { id: string; title: string; content: string; tags: string[]; category: string };
+export type Knowledge = {
+  id: string;
+  title: string;
+  content: string;
+  tags: string[];
+  category: string;
+};
 
 export type Db = {
   resources: Resource[];
@@ -230,7 +237,8 @@ function seed(): Db {
     village: {
       name: '龙溪村',
       region: '浙江省湖州市 · 长兴县 · 小浦镇',
-      intro: '龙溪村位于长兴县小浦镇，因龙溪穿村而过得名。全村辖 6 个村民小组，常住人口约 1200 人。',
+      intro:
+        '龙溪村位于长兴县小浦镇，因龙溪穿村而过得名。全村辖 6 个村民小组，常住人口约 1200 人。',
       address: '龙溪路 88 号',
       hotline: '0572-60****88',
       hours: '周一至周五 8:30-17:00',
@@ -253,6 +261,14 @@ function seed(): Db {
         '<b>一、环境卫生</b><br>房前屋后保持整洁，垃圾定点投放。<br><br><b>二、邻里和睦</b><br>互尊互让，矛盾先找网格长调解。<br><br><b>三、红白喜事</b><br>简办节约，使用文化礼堂需预约。<br><br><b>四、生态保护</b><br>保护龙溪水系，禁止电鱼毒鱼。<br><br><b>五、安全治理</b><br>发现安全隐患及时报告村委。',
     },
     knowledge: [
+      {
+        id: 'business',
+        title: '创业示例 · 农产品小批量试销',
+        category: 'guide',
+        tags: ['创业案例', '创业方向', '创业顾问'],
+        content:
+          '示例：果农联合分级包装，先小规模接受预订，再按需求采收。可从技能咨询报名电商课，从政策咨询查询适用条件，困难可在邻里互助选择创业求助。',
+      },
       {
         id: 'guide',
         category: 'guide',
@@ -280,7 +296,8 @@ function seed(): Db {
         title: '生态养殖补贴',
         category: 'policy',
         tags: ['补贴', '养鸡', '养殖'],
-        content: '条件：生态散养、规模 30 只以上。标准：每只 5 元，最高补 500 只。到村委便民窗口办理。',
+        content:
+          '条件：生态散养、规模 30 只以上。标准：每只 5 元，最高补 500 只。到村委便民窗口办理。',
       },
       {
         id: 'k2',

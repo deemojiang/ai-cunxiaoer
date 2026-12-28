@@ -69,13 +69,16 @@ export default function OrdersPage() {
         status: cfg.status,
         hours,
         statusText: cfg.statusText,
-        note: `${cfg.statusText}：${opinion}`,
+        note: opinion,
       });
-      setMsg(`已${action.kind === 'accept' ? '受理' : '完成'} ${action.order.no}`);
+      setMsg(
+        `已${action.kind === 'accept' ? '受理' : action.kind === 'reject' ? '退回' : '完成'} ${action.order.no}`,
+      );
       setAction(null);
       setNote('');
       if (detail?.id === action.order.id) {
-        const fresh = (await api.adminOrders()).find((x) => x.id === action.order.id) || action.order;
+        const fresh =
+          (await api.adminOrders()).find((x) => x.id === action.order.id) || action.order;
         setDetail(fresh);
       }
       await load();
@@ -185,7 +188,9 @@ export default function OrdersPage() {
               {detailLoading && <div className="admin-muted">加载中…</div>}
               <div className="admin-section">
                 <div className="admin-section-t">摘要</div>
-                {detail.photo && <img src={detail.photo} style={{ maxWidth: '100%' }} alt="工单附件" />}
+                {detail.photo && (
+                  <img src={detail.photo} style={{ maxWidth: '100%' }} alt="工单附件" />
+                )}
                 {detail.status !== 'ok' && (
                   <button className="btn ghost" onClick={() => openAction('reject', detail)}>
                     退回申请
@@ -239,7 +244,10 @@ export default function OrdersPage() {
       )}
 
       {action && (
-        <div className="admin-modal-mask" onClick={(e) => e.target === e.currentTarget && closeAction()}>
+        <div
+          className="admin-modal-mask"
+          onClick={(e) => e.target === e.currentTarget && closeAction()}
+        >
           <div className="admin-modal" role="dialog" aria-label={ACTION_CFG[action.kind].title}>
             <div className="admin-modal-h">
               <h3>{ACTION_CFG[action.kind].title}</h3>
@@ -278,7 +286,12 @@ export default function OrdersPage() {
               />
             </div>
             <div className="admin-modal-f">
-              <button type="button" className="btn ghost" disabled={submitting} onClick={closeAction}>
+              <button
+                type="button"
+                className="btn ghost"
+                disabled={submitting}
+                onClick={closeAction}
+              >
                 取消
               </button>
               <button type="button" className="btn" disabled={submitting} onClick={confirmAction}>
