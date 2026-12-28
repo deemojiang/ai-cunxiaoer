@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { api, type Order } from '../../api/client';
 
-type ActionKind = 'accept' | 'complete';
+type ActionKind = 'reject' | 'accept' | 'complete';
 
 const ACTION_CFG: Record<
   ActionKind,
-  { title: string; status: Order['status']; statusText: string; confirmLabel: string }
+  { title: string; status: Order['status'] | 'reject'; statusText: string; confirmLabel: string }
 > = {
+  reject: { title: '退回申请', status: 'reject', statusText: '已退回', confirmLabel: '确认退回' },
   accept: { title: '受理工单', status: 'doing', statusText: '处理中', confirmLabel: '确认受理' },
   complete: { title: '完成工单', status: 'ok', statusText: '已完成', confirmLabel: '确认完成' },
 };
@@ -17,10 +18,15 @@ export default function OrdersPage() {
   const [detail, setDetail] = useState<Order | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [action, setAction] = useState<{ kind: ActionKind; order: Order } | null>(null);
+  const [hours, setHours] = useState(1);
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const load = () => api.adminOrders().then(setOrders).catch((e) => setMsg(e.message));
+  const load = () =>
+    api
+      .adminOrders()
+      .then(setOrders)
+      .catch((e) => setMsg(e.message));
   useEffect(() => {
     load();
   }, []);
@@ -29,7 +35,7 @@ export default function OrdersPage() {
     setDetail(o);
     setDetailLoading(true);
     try {
-      const fresh = await api.order(o.id);
+      const fresh = (await api.adminOrders()).find((x) => x.id === o.id) || o;
       setDetail(fresh);
     } catch (e) {
       setMsg((e as Error).message);
@@ -61,6 +67,7 @@ export default function OrdersPage() {
     try {
       await api.patchOrder(action.order.id, {
         status: cfg.status,
+        hours,
         statusText: cfg.statusText,
         note: `${cfg.statusText}：${opinion}`,
       });
@@ -68,7 +75,7 @@ export default function OrdersPage() {
       setAction(null);
       setNote('');
       if (detail?.id === action.order.id) {
-        const fresh = await api.order(action.order.id);
+        const fresh = (await api.adminOrders()).find((x) => x.id === action.order.id) || action.order;
         setDetail(fresh);
       }
       await load();
@@ -111,9 +118,12 @@ export default function OrdersPage() {
                   </button>
                 </td>
                 <td>
-                  {o.icon} {o.title}
+                  {o.priority && <strong style={{ color: 'red' }}>紧急 </strong>}
+                  {o.icon} {o.title} · {o.route}
                 </td>
-                <td>{o.summary}</td>
+                <td>
+                  {o.summary} {o.rating && o.rating + '星'}
+                </td>
                 <td>
                   <span className={`badge ${o.status}`}>{o.statusText}</span>
                 </td>
@@ -131,7 +141,7 @@ export default function OrdersPage() {
                     <button
                       type="button"
                       className="btn sm ghost"
-                      disabled={o.status === 'ok'}
+                      disabled={o.status !== 'doing'}
                       onClick={() => openAction('complete', o)}
                     >
                       完成
@@ -175,6 +185,12 @@ export default function OrdersPage() {
               {detailLoading && <div className="admin-muted">加载中…</div>}
               <div className="admin-section">
                 <div className="admin-section-t">摘要</div>
+                {detail.photo && <img src={detail.photo} style={{ maxWidth: '100%' }} alt="工单附件" />}
+                {detail.status !== 'ok' && (
+                  <button className="btn ghost" onClick={() => openAction('reject', detail)}>
+                    退回申请
+                  </button>
+                )}
                 <p>{detail.summary || '—'}</p>
               </div>
               <div className="admin-section">
@@ -211,7 +227,7 @@ export default function OrdersPage() {
                 <button
                   type="button"
                   className="btn sm ghost"
-                  disabled={detail.status === 'ok'}
+                  disabled={detail.status !== 'doing'}
                   onClick={() => openAction('complete', detail)}
                 >
                   完成
@@ -223,10 +239,7 @@ export default function OrdersPage() {
       )}
 
       {action && (
-        <div
-          className="admin-modal-mask"
-          onClick={(e) => e.target === e.currentTarget && closeAction()}
-        >
+        <div className="admin-modal-mask" onClick={(e) => e.target === e.currentTarget && closeAction()}>
           <div className="admin-modal" role="dialog" aria-label={ACTION_CFG[action.kind].title}>
             <div className="admin-modal-h">
               <h3>{ACTION_CFG[action.kind].title}</h3>
@@ -235,9 +248,22 @@ export default function OrdersPage() {
               </button>
             </div>
             <div className="admin-modal-body">
+              <p role="status">{msg}</p>
               <p className="admin-muted" style={{ marginBottom: 10 }}>
                 工单 {action.order.no} · {action.order.title}
               </p>
+              {action.kind === 'complete' && action.order.service === 'volunteer' && (
+                <label>
+                  志愿时长（小时）
+                  <input
+                    type="number"
+                    min="1"
+                    max="24"
+                    value={hours}
+                    onChange={(e) => setHours(+e.target.value)}
+                  />
+                </label>
+              )}
               <label className="admin-label" htmlFor="admin-order-note">
                 办理意见 <span style={{ color: '#c0392b' }}>*</span>
               </label>

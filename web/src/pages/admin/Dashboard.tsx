@@ -5,7 +5,10 @@ import { api, type Order } from '../../api/client';
 export default function Dashboard() {
   const [orders, setOrders] = useState<Order[]>([]);
   useEffect(() => {
-    api.adminOrders().then(setOrders).catch(() => setOrders([]));
+    api
+      .adminOrders()
+      .then(setOrders)
+      .catch(() => setOrders([]));
   }, []);
   const wait = orders.filter((o) => o.status === 'wait').length;
   const doing = orders.filter((o) => o.status === 'doing').length;
@@ -29,12 +32,37 @@ export default function Dashboard() {
         </div>
       </div>
       <div className="admin-card">
+        <h3>办理统计</h3>
+        <p>
+          办结率 {orders.length ? ((100 * ok) / orders.length).toFixed(1) + '%' : '暂无数据'} ·
+          已办商城订单金额{' '}
+          {orders
+            .filter((o) => o.service === 'buy' && o.status === 'ok' && !o.cancelled)
+            .reduce((a, b) => a + (b.amount || 0), 0)
+            .toFixed(2)}{' '}
+          元（非实收）
+        </p>
+        <p>
+          {Array.from(new Set(orders.map((o) => o.title)))
+            .map((t) => t + ' ' + orders.filter((o) => o.title === t).length + ' 件')
+            .join(' · ')}
+        </p>
+      </div>
+      <div className="admin-card">
         <h3>快捷入口</h3>
         <div style={{ display: 'flex', gap: 10 }}>
-          <Link className="btn" to="/admin/orders">处理工单</Link>
-          <Link className="btn ghost" to="/admin/village">维护村务</Link>
-          <Link className="btn ghost" to="/admin/services">服务配置</Link>
-          <Link className="btn ghost" to="/admin/knowledge">知识库</Link>
+          <Link className="btn" to="/admin/orders">
+            处理工单
+          </Link>
+          <Link className="btn ghost" to="/admin/village">
+            维护村务
+          </Link>
+          <Link className="btn ghost" to="/admin/services">
+            服务配置
+          </Link>
+          <Link className="btn ghost" to="/admin/knowledge">
+            知识库
+          </Link>
         </div>
       </div>
     </div>

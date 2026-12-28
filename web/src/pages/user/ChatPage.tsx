@@ -1,12 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { api, type ServiceItem } from '../../api/client';
-import { scenarios, HOME_FEATURED } from '../../engine/scenarios';
+import { useState, useRef, useEffect } from 'react';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
+import {
+  api,
+  req,
+  post,
+  type Catalog,
+  type Resource,
+  type Order,
+  type Knowledge,
+  type ServiceItem,
+} from '../../api/client';
 import { recognizeIntent, answerGeneral, isOrderStatusQuery } from '../../engine/intent';
-import { createVoiceRecognizer, isSpeechRecognitionSupported, type VoiceRecognizer } from '../../engine/voice';
 import { fetchLiveWeather } from '../../engine/weather';
-import type { ChatMsg, Ctx, Scenario, Step } from '../../engine/types';
-import { tpl } from '../../engine/types';
+import { createVoiceRecognizer, type VoiceRecognizer } from '../../engine/voice';
 import { ChatIcon } from './ChatIcon';
 
 const questions = [
@@ -14,651 +20,586 @@ const questions = [
   ['村里有哪些惠农补贴？', '今天几号，星期几？', '村干部怎么联系？'],
   ['老年食堂怎么订餐？', '想卖自家的农产品，怎么办？', '附近有招工的吗？'],
 ];
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-type TextWaiter = {
-  resolve: (v: string) => void;
-  my: number;
-  placeholder?: string;
+const keywords: Record<string, RegExp> = {
+  manual: /人工|转接|找干部/,
+  idea: /表扬|建议征集|投诉|金点子/,
+  redeem: /积分|兑换/,
+  volunteer: /志愿/,
+  event: /活动报名|村晚|研学|参加活动/,
+  sport: /篮球|运动场/,
+  landlord: /房东|退租|登记租客|出租房间/,
+  rent: /租房|房源/,
+  visitor: /导游|景点|旅游|停车|民宿/,
+  buy: /购买|想买|商城|买点|特产/,
+  assist: /我来帮|帮别人|闲置交换/,
+  hall: /礼堂|宴席|厨师|办酒/,
+  meal: /订餐|午饭|晚饭/,
+  policy: /创业|政策|补贴/,
+  village: /村情|村委|村规|村支书|村干部|村里有什么/,
+  problem: /反映问题|上报问题|安全隐患|漏电|道路破损/,
+  repair: /设施报修/,
+  job: /找活干|招聘/,
+  health: /健康咨询/,
 };
-
+const read = <T,>(key: string, init: T): T => {
+  try {
+    return JSON.parse(localStorage.getItem(key) ?? 'null') ?? init;
+  } catch {
+    return init;
+  }
+};
+type Line = { text: string; user?: boolean; id?: string };
+type Draft = {
+  key: string;
+  requestId: string;
+  item?: Resource;
+  values: Record<string, string>;
+  editing?: string;
+};
+function speak(t: string) {
+  if (!window.speechSynthesis) return alert('浏览器不支持朗读');
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(t);
+  u.lang = 'zh-CN';
+  speechSynthesis.speak(u);
+}
 export default function ChatPage() {
-  const nav = useNavigate();
-  const [services, setServices] = useState<ServiceItem[]>([]);
-  const [msgs, setMsgs] = useState<ChatMsg[]>([{ kind: 'welcome' }]);
-  const [step, setStep] = useState<Step | 0>(0);
-  const [showStepper, setShowStepper] = useState(false);
-  const [text, setText] = useState('');
-  const [listening, setListening] = useState(false);
-  const [interimText, setInterimText] = useState('');
-  const [questionGroup, setQuestionGroup] = useState(0);
-  const [showAll, setShowAll] = useState(false);
-  const [docOpen, setDocOpen] = useState(false);
-  const [docHtml, setDocHtml] = useState(() => renderDocMarkdown(DOC_SUMMARY));
-  const [busy, setBusy] = useState(false);
-  const [awaitingText, setAwaitingText] = useState(false);
-  const [inputHint, setInputHint] = useState('有事问村小二…');
-  const chatRef = useRef<HTMLDivElement>(null);
-  const abort = useRef(0);
-  const textWaiter = useRef<TextWaiter | null>(null);
-  const voiceRef = useRef<VoiceRecognizer | null>(null);
-  const pressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const longPressActiveRef = useRef(false);
-  const touchUsedRef = useRef(false);
-
-  const LONG_PRESS_MS = 300;
-
+  const nav = useNavigate(),
+    [params] = useSearchParams();
+  const [catalog, setCatalog] = useState<Catalog>({ forms: {}, resources: [], vision: false }),
+    [services, setServices] = useState<ServiceItem[]>([]);
+  const { forms, resources } = catalog;
+  const [lines, setLines] = useState<Line[]>([]),
+    [draft, setDraft] = useState<Draft>(),
+    [step, stage] = useState(0);
+  const [text, setText] = useState(''),
+    [photo, setPhoto] = useState(''),
+    [error, info] = useState(''),
+    [busy, setBusy] = useState(false);
+  const [showAll, setShowAll] = useState(false),
+    [questionGroup, setQuestionGroup] = useState(0),
+    [docOpen, setDocOpen] = useState(false);
+  const [history, saveHistory] = useState(() => read<Line[]>('dialog', [])),
+    [saved, bookmark] = useState(() => read<Knowledge[]>('saved', []));
+  const [docs, setDocs] = useState<Knowledge[]>([]),
+    [tip, setTip] = useState(''),
+    [prior, remember] = useState(''),
+    [filter, search] = useState('');
+  const [alarm, alarmAt] = useState(() => read<string>('alarm', '')),
+    [notice, notify] = useState('');
+  const [recording, record] = useState(false),
+    voice = useRef<VoiceRecognizer>(),
+    chatRef = useRef<HTMLDivElement>(null),
+    run = useRef(0);
+  const form = draft && forms[draft.key],
+    home = !lines.length && !draft && !photo;
+  const fields = form
+    ? [...form.fields, ...(draft?.values.反馈方式 === '实名' ? ['联系电话'] : [])]
+    : [];
+  const current = draft?.editing || fields.find((k) => !draft?.values[k]);
+  const choosing = form?.resource && !draft?.item;
+  const showStepper = step > 0;
+  const allKeys = Object.keys(forms);
+  const homeKeys = services
+    .filter((s) => s.featured && forms[s.key])
+    .slice(0, 7)
+    .map((s) => s.key);
+  const gridKeys = showAll ? allKeys : homeKeys;
+  function say(line: string, user = false, id?: string) {
+    setLines((a) => [...a, { text: line, user, id }]);
+  }
   useEffect(() => {
-    api.services().then(setServices).catch(() => {
-      setServices(
-        Object.values(scenarios).map((s, i) => ({
-          key: s.key,
-          name: s.name,
-          icon: s.icon,
-          tag: s.tag,
-          enabled: true,
-          featured: HOME_FEATURED.includes(s.key),
-          sort: i + 1,
-          prefix: '',
-        })),
-      );
-    });
-    const onSend = (e: Event) => {
-      const q = (e as CustomEvent).detail as string;
-      if (q) sendText(q);
-    };
-    window.addEventListener('ai-send', onSend);
-    return () => window.removeEventListener('ai-send', onSend);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
+    const c = chatRef.current;
+    if (c) c.scrollTop = home ? 0 : c.scrollHeight;
+  }, [lines, draft, step, home, error, tip]);
   useEffect(() => {
-    return () => {
-      if (pressTimerRef.current) clearTimeout(pressTimerRef.current);
-      voiceRef.current?.abort();
-      voiceRef.current = null;
-    };
-  }, []);
-
+    if (!lines.length) return;
+    const last = lines.at(-1)!;
+    if ((step >= 2 && step <= 5) || last.id || /\d{7}/.test(last.text)) return;
+    saveHistory((prev) => [last, ...prev].slice(0, 60));
+  }, [lines]);
   useEffect(() => {
-    const chat = chatRef.current;
-    if (chat) chat.scrollTop = msgs.length === 1 && msgs[0].kind === 'welcome' ? 0 : chat.scrollHeight;
-  }, [msgs]);
-
+    localStorage.setItem('dialog', JSON.stringify(history));
+  }, [history]);
   useEffect(() => {
-    if (!docOpen) return;
-    let cancelled = false;
-    fetch('/docs/需求文档摘要.md')
-      .then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))))
-      .then((md) => {
-        if (!cancelled) setDocHtml(renderDocMarkdown(md));
+    localStorage.setItem('saved', JSON.stringify(saved));
+  }, [saved]);
+  useEffect(() => {
+    localStorage.setItem('alarm', JSON.stringify(alarm));
+    if (!alarm) return;
+    let fired = '';
+    function tick() {
+      const d = new Date();
+      if (d.toTimeString().slice(0, 5) === alarm && fired !== d.toDateString()) {
+        fired = d.toDateString();
+        notify('您设置的用药提醒时间到了，请核对医嘱。');
+      }
+    }
+    tick();
+    const timer = setInterval(tick, 15000);
+    return () => clearInterval(timer);
+  }, [alarm]);
+  async function load() {
+    const [cat, ss, know] = await Promise.all([
+      req<Catalog>('/catalog'),
+      api.services(),
+      api.knowledge(),
+    ]);
+    setCatalog(cat);
+    setServices(ss);
+    setDocs(know);
+  }
+  useEffect(() => {
+    let active = true;
+    load().catch((e) => info('服务加载失败，刷新重试。' + e.message));
+    api
+      .orders()
+      .then((list) => {
+        if (!active) return;
+        const pending = list.find((o) => o.status === 'ok' && !o.cancelled && !o.rating);
+        if (pending) notify(pending.title + '已办结，欢迎到「我的」评价。');
+        const upcoming = list.find(
+          (o) =>
+            !o.cancelled &&
+            o.detail.rows.some(
+              ([k, v]) =>
+                k === '资源' &&
+                v.startsWith(new Date(Date.now() + 32 * 3600000).toISOString().slice(0, 10)),
+            ),
+        );
+        if (upcoming) notify('明日安排：' + upcoming.summary + '，请向服务方核实。');
       })
-      .catch(() => {
-        if (!cancelled) setDocHtml(renderDocMarkdown(DOC_SUMMARY));
-      });
+      .catch(() => {});
     return () => {
-      cancelled = true;
+      active = false;
+      voice.current?.abort();
+      window.speechSynthesis?.cancel();
+      run.current++;
     };
-  }, [docOpen]);
-
-  const append = (m: ChatMsg | ChatMsg[]) =>
-    setMsgs((prev) => [...prev, ...(Array.isArray(m) ? m : [m])]);
-
-  const goHome = () => {
-    abort.current++;
-    textWaiter.current = null;
-    setAwaitingText(false);
-    setInputHint('有事问村小二…');
-    setBusy(false);
-    setShowStepper(false);
-    setStep(0);
-    setShowAll(false);
+  }, []);
+  const initial = useRef(false);
+  useEffect(() => {
+    if (!initial.current && allKeys.length && params.get('q')) {
+      initial.current = true;
+      sendText(params.get('q')!);
+    }
+  }, [catalog]);
+  function goHome() {
+    run.current++;
+    voice.current?.abort();
+    record(false);
+    window.speechSynthesis?.cancel();
+    setDraft(undefined);
+    setLines([]);
     setText('');
-    setMsgs([{ kind: 'welcome' }]);
-  };
-
-  async function submitOrder(p: import('../../engine/types').CreateOrderPayload) {
-    try {
-      const order = await api.createOrder({
-        prefix: p.prefix,
-        cat: p.cat,
-        icon: p.icon,
-        title: p.title,
-        type: p.type,
-        status: p.status,
-        statusText: p.statusText,
-        summary: p.summary,
-        detail: {
-          rows: p.rows,
-          timeline: p.track.map((txt, i) => ({
-            t: '—',
-            txt,
-            cur: i === 0,
-          })),
-        },
-      });
-      append({
-        kind: 'card',
-        card: {
-          title: p.title,
-          no: order.no,
-          status: [order.status, order.statusText],
-          rows: p.rows,
-          track: p.track,
-          on: 0,
-        },
-      });
-    } catch (e) {
-      append({ kind: 'bot', text: `生单失败：${(e as Error).message}` });
+    setPhoto('');
+    setTip('');
+    info('');
+    stage(0);
+    setBusy(false);
+    setShowAll(false);
+    remember('');
+    search('');
+    if (params.has('q')) nav('/', { replace: true });
+    load().catch((e) => info(e.message));
+  }
+  async function start(k: string, q = '') {
+    if (busy) return;
+    const f = forms[k];
+    info('');
+    setText('');
+    setTip('');
+    search('');
+    if (!f) {
+      info('当前服务未启用');
+      return;
     }
+    remember(k);
+    say(q || f.name, true);
+    setDraft({ key: k, values: {}, requestId: crypto.randomUUID() });
+    stage(1);
+    if (k === 'health') {
+      say(
+        '这里只能提供就医导引，不能诊断或开药。如有紧急情况，请立即联系当地急救服务。可选择医疗挂号，或登记回电需求。',
+      );
+      return;
+    }
+    if (k === 'village') {
+      const id = run.current;
+      try {
+        const v = await api.village();
+        if (run.current !== id) return;
+        say(
+          [
+            v.name + ' · ' + v.region,
+            v.intro,
+            v.hours,
+            v.address + ' ' + v.hotline,
+            '班子成员',
+            ...v.cadres.map((c) => [c.name, c.role, c.phone].join(' ')),
+            '村社网格',
+            ...v.grids.map((g) => [g.name, g.lead, g.households].join(' ')),
+            v.rulesHtml.replace(/<br.*?>/gi, '\n').replace(/<[^>]*>/g, ''),
+          ].join('\n'),
+        );
+      } catch {
+        if (run.current === id) say('暂时无法读取村务信息，请稍后重试。');
+      }
+      return;
+    }
+    if (k === 'policy' || k === 'skill') {
+      const list = docs
+        .filter((x) => x.category === k)
+        .sort(
+          (a, b) =>
+            Number(b.tags.some((t) => q.includes(t))) - Number(a.tags.some((t) => q.includes(t))),
+        );
+      say(list.map((x) => x.title + '\n' + x.content).join('\n\n') || '暂无匹配资料，可转人工。');
+    } else if (k === 'redeem') {
+      const id = run.current;
+      try {
+        const me = await api.me();
+        if (id === run.current) say(me.phone);
+      } catch {
+        if (id === run.current) info('积分读取失败');
+      }
+    } else
+      say(
+        '您要办理「' +
+          f.name +
+          '」吗？由' +
+          f.route +
+          '处理。' +
+          (k === 'medical'
+            ? '仅登记协调意向，不代表医院挂号成功。'
+            : k === 'sell' || k === 'help'
+              ? '通过审核后展示商品或互助信息，公开内容请勿填写个人资料。'
+              : ''),
+      );
   }
-
-  function waitTextInput(demo: string, my: number, placeholder?: string): Promise<string> {
-    return new Promise((resolve) => {
-      setAwaitingText(true);
-      setInputHint(placeholder || '请输入具体情况…');
-      let settled = false;
-      const finish = (v: string) => {
-        if (settled) return;
-        settled = true;
-        textWaiter.current = null;
-        setAwaitingText(false);
-        setInputHint('有事问村小二…');
-        resolve(v);
-      };
-      textWaiter.current = { resolve: finish, my, placeholder };
-      const timer = setTimeout(() => {
-        if (my === abort.current && !settled) finish(demo);
-      }, 8000);
-      const check = setInterval(() => {
-        if (my !== abort.current) {
-          clearTimeout(timer);
-          clearInterval(check);
-          if (!settled) {
-            settled = true;
-            textWaiter.current = null;
-            setAwaitingText(false);
-          }
-        }
-      }, 200);
-    });
+  function answer(v: string) {
+    if (!draft || !current || choosing || step !== 3) return;
+    const val = v.trim();
+    if (!val || val.length > 240) {
+      info('请填写 1 至 240 字');
+      return;
+    }
+    if (current === '联系电话' && !/^(1\d{10}|0\d{2,3}-?\d{7,8})$/.test(val)) {
+      info('请核对联系电话');
+      return;
+    }
+    if (['数量', '年龄', '桌数'].includes(current) && !/^[1-9]\d{0,3}$/.test(val)) {
+      info('请输入 1 至 9999 的整数');
+      return;
+    }
+    if (form?.choices[current] && !form.choices[current].includes(val)) {
+      info('请选择给出的选项');
+      return;
+    }
+    const values = { ...draft.values, [current]: val };
+    if (values.反馈方式 === '匿名') delete values.联系电话;
+    setText('');
+    info('');
+    say(val, true);
+    setDraft({ ...draft, editing: undefined, values });
+    if (form?.fields.every((k) => values[k]) && (values.反馈方式 !== '实名' || values.联系电话))
+      stage(4);
   }
-
-  async function runScenario(sc: Scenario, skipUserLabel = false) {
-    const my = ++abort.current;
-    const ctx: Ctx = {};
+  async function submit() {
+    if (!draft || step !== 4 || busy) return;
+    const id = run.current,
+      r = draft.item;
     setBusy(true);
-    setShowStepper(true);
-    if (!skipUserLabel) {
-      setStep(0);
-      setMsgs([{ kind: 'time', text: '今天' }, { kind: 'user', text: sc.name }]);
+    stage(5);
+    info('');
+    try {
+      const o = await post<Order>('/orders', {
+        requestId: draft.requestId,
+        key: draft.key,
+        answers: draft.values,
+        confirm: true,
+        resourceId: r?.id,
+        revision: r && JSON.stringify([r.title, r.date, r.description, r.price, r.points]),
+        photo,
+      });
+      if (run.current !== id) return;
+      stage(6);
+      say(
+        '申请已登记 · ' + o.no + '\n' + o.statusText + ' · ' + o.route + '\n' + o.summary,
+        false,
+        o.id,
+      );
+      setDraft(undefined);
+      setPhoto('');
+      setText('');
+    } catch (e) {
+      if (id === run.current) {
+        stage(4);
+        info(String(e));
+      }
+    } finally {
+      if (id === run.current) setBusy(false);
     }
-    await sleep(300);
-    if (my !== abort.current) return;
-
-    const labels: Record<string, number> = {};
-    sc.steps.forEach((n, i) => {
-      if ('label' in n && n.label) labels[n.label] = i;
-    });
-
-    for (let i = 0; i < sc.steps.length; i++) {
-      const node = sc.steps[i];
-      if (my !== abort.current) return;
-      if ('label' in node) continue;
-      if ('goto' in node) {
-        const target = typeof node.goto === 'function' ? node.goto(ctx) : node.goto;
-        if (target && labels[target] != null) {
-          i = labels[target] - 1;
-        }
-        continue;
-      }
-      if ('step' in node) {
-        setStep(node.step);
-        await sleep(200);
-        continue;
-      }
-      if ('botFn' in node) {
-        append({ kind: 'bot', text: node.botFn(ctx) });
-        await sleep(450);
-        continue;
-      }
-      if ('bot' in node) {
-        append({ kind: 'bot', text: tpl(node.bot, ctx) });
-        await sleep(450);
-        continue;
-      }
-      if ('user' in node) {
-        append({ kind: 'user', text: tpl(node.user, ctx) });
-        await sleep(350);
-        continue;
-      }
-      if ('img' in node) {
-        append({ kind: 'img', label: node.img });
-        await sleep(350);
-        continue;
-      }
-      if ('waitText' in node) {
-        const demo =
-          typeof node.waitText.demo === 'function'
-            ? node.waitText.demo(ctx)
-            : node.waitText.demo;
-        const answered = await waitTextInput(demo, my, node.waitText.placeholder);
-        if (my !== abort.current) return;
-        ctx[node.waitText.as] = answered;
-        append({ kind: 'user', text: answered });
-        await sleep(300);
-        continue;
-      }
-      if ('waitImg' in node) {
-        append({ kind: 'img', label: node.waitImg.label });
-        ctx[node.waitImg.as] = node.waitImg.label;
-        await sleep(350);
-        continue;
-      }
-      if ('opts' in node) {
-        const picked = await waitPick(node.opts, node.pick, my);
-        if (my !== abort.current) return;
-        if (node.as) ctx[node.as] = picked;
-        append({ kind: 'user', text: picked });
-        if (picked.includes('照片') && !picked.includes('暂无')) {
-          append({ kind: 'img', label: '现场照片' });
-        }
-        await sleep(300);
-        continue;
-      }
-      if ('cardFn' in node) {
-        append({ kind: 'card', card: node.cardFn(ctx) });
-        await sleep(400);
-        continue;
-      }
-      if ('card' in node) {
-        append({ kind: 'card', card: node.card });
-        await sleep(400);
-        continue;
-      }
-      if ('avail' in node) {
-        append({ kind: 'avail', avail: node.avail });
-        await sleep(450);
-        continue;
-      }
-      if ('menuFn' in node) {
-        append({ kind: 'menu', menu: node.menuFn(ctx) });
-        await sleep(450);
-        continue;
-      }
-      if ('menu' in node) {
-        append({ kind: 'menu', menu: node.menu });
-        await sleep(450);
-        continue;
-      }
-      if ('infoPanelFn' in node) {
-        const panel = node.infoPanelFn(ctx);
-        if (panel) {
-          append({ kind: 'info', info: panel });
-          await sleep(450);
-        }
-        continue;
-      }
-      if ('infoPanel' in node) {
-        append({ kind: 'info', info: node.infoPanel });
-        await sleep(450);
-        continue;
-      }
-      if ('goHome' in node && node.goHome) {
-        await sleep(500);
-        if (my !== abort.current) return;
-        goHome();
+  }
+  async function sendText(raw: string) {
+    const q = raw.trim();
+    if (!q || busy) return;
+    if (draft && step === 3 && !choosing) {
+      answer(q);
+      return;
+    }
+    if (draft) {
+      setDraft(undefined);
+      stage(0);
+    }
+    setText('');
+    info('');
+    setTip('');
+    if (/取消|不办了/.test(q)) {
+      goHome();
+      return;
+    }
+    const status = isOrderStatusQuery(q);
+    const k =
+      Object.keys(keywords).find((k) => keywords[k].test(q)) ||
+      recognizeIntent(q) ||
+      (/刚才|这个|如何申请|怎么办理/.test(q) ? prior : '');
+    if (!status && k && !/保存|放多久|常识/.test(q)) {
+      start(k, q);
+      return;
+    }
+    say(q, true);
+    stage(0);
+    const id = run.current;
+    setBusy(true);
+    try {
+      if (status) {
+        const no = q.match(/[A-Z]{2}\d{8,}/)?.[0],
+          os = await api.orders();
+        if (id !== run.current) return;
+        const o = no ? os.find((x) => x.no === no) : os.find((x) => x.status !== 'ok') || os[0];
+        if (o) say([o.title, o.no, o.statusText, o.detail.timeline.at(-1)?.txt].join('\n'), false, o.id);
+        else say(no ? '本机未找到该工单。' : '暂无工单。');
         return;
       }
-      if ('medSlotsFn' in node) {
-        append({ kind: 'med', med: node.medSlotsFn(ctx) });
-        await sleep(450);
-        continue;
+      if (/缴费|快递|班车|公交|律师|法律|电工|健康驿站|公告/.test(q)) {
+        const hits = docs.filter(
+          (x) => x.tags.some((t) => q.includes(t)) || (x.category === 'news' && q.includes('公告')),
+        );
+        say(
+          hits.map((x) => x.title + '\n' + x.content).join('\n') ||
+            '可在微信的生活缴费中办理缴费，快递可前往 EMS 查询。其他服务信息请联系村委核实。',
+        );
+        return;
       }
-      if ('medSlots' in node) {
-        append({ kind: 'med', med: node.medSlots });
-        await sleep(450);
-        continue;
-      }
-      if ('resultFn' in node) {
-        append({ kind: 'result', text: node.resultFn(ctx) });
-        await sleep(400);
-        continue;
-      }
-      if ('result' in node) {
-        append({ kind: 'result', text: tpl(node.result, ctx) });
-        await sleep(400);
-        continue;
-      }
-      if ('createOrderFn' in node) {
-        await submitOrder(node.createOrderFn(ctx));
-        await sleep(400);
-        continue;
-      }
-      if ('createOrder' in node) {
-        await submitOrder(node.createOrder);
-        await sleep(400);
-      }
+      const result = await answerGeneral(q);
+      if (id !== run.current) return;
+      if (result.type === 'weather') {
+        const w = await fetchLiveWeather();
+        if (id === run.current)
+          say(
+            w.name +
+              ' ' +
+              w.emoji +
+              w.condition +
+              ' ' +
+              w.temp +
+              '℃\n湿度 ' +
+              w.humidity +
+              '% · ' +
+              w.windLabel +
+              '\n' +
+              w.tip +
+              '\n来源 Open-Meteo',
+          );
+      } else if (result.type === 'knowledge')
+        say(result.title + '\n' + result.body + '\n' + result.source);
+      else if (result.type === 'fallback') {
+        const r = await post<{ sources: Knowledge[] }>('/assistant', { text: q });
+        if (id !== run.current) return;
+        say(
+          r.sources.length
+            ? '村务资料参考（请核对适用性）\n' +
+                r.sources.map((x) => x.title + ' · ' + x.content).join('\n')
+            : '暂时没有准确答案。可以换个说法，或转人工留言。',
+        );
+        setTip(q);
+      } else say(result.text);
+    } catch (e) {
+      if (id === run.current) say('查询失败，请稍后重试。' + String(e));
+    } finally {
+      if (id === run.current) setBusy(false);
     }
-    setBusy(false);
-    setAwaitingText(false);
   }
-
-  function waitPick(opts: string[], pick: string, my: number): Promise<string> {
-    return new Promise((resolve) => {
-      const id = `opt-${Date.now()}`;
-      append({ kind: 'opts', opts, pick: id });
-      const onPick = (v: string) => {
-        window.removeEventListener(id, handler as EventListener);
-        resolve(v);
-      };
-      const handler = (e: Event) => onPick((e as CustomEvent).detail);
-      window.addEventListener(id, handler as EventListener);
-      const timer = setTimeout(() => {
-        if (my === abort.current) onPick(pick || opts[0]);
-      }, 4000);
-      // store cleanup on abort
-      const check = setInterval(() => {
-        if (my !== abort.current) {
-          clearTimeout(timer);
-          clearInterval(check);
-          window.removeEventListener(id, handler as EventListener);
-        }
-      }, 200);
-      // monkey: ChatView will dispatch custom event with id as pick field
-      (window as unknown as { __optResolve?: Record<string, (v: string) => void> }).__optResolve =
-        (window as unknown as { __optResolve?: Record<string, (v: string) => void> }).__optResolve || {};
-      (window as unknown as { __optResolve: Record<string, (v: string) => void> }).__optResolve[id] = (v) => {
-        clearTimeout(timer);
-        clearInterval(check);
-        onPick(v);
-      };
-    });
-  }
-
-  async function play(key: string) {
-    const sc = scenarios[key];
-    if (!sc) return;
-    await runScenario(sc);
-  }
-
-  async function sendText(raw: string) {
-    const t = raw.trim();
-    if (!t) return;
-
-    // 场景采集中：把输入交给当前 waitText
-    if (textWaiter.current && textWaiter.current.my === abort.current) {
-      setText('');
-      textWaiter.current.resolve(t);
+  async function model() {
+    if (
+      !window.confirm('仅将本次问题或所选照片发送至部署方配置的外部模型服务。请勿包含个人信息。继续吗？')
+    )
       return;
-    }
-
-    if (busy) return;
-    setText('');
-    const my = ++abort.current;
+    const id = run.current;
     setBusy(true);
-    setShowStepper(false);
-    setStep(0);
-    setMsgs([{ kind: 'time', text: '今天' }, { kind: 'user', text: t }]);
-    await sleep(300);
-    if (my !== abort.current) return;
-
-    // progress / order status query
-    if (isOrderStatusQuery(t)) {
-      try {
-        const list = await api.orders();
-        if (my !== abort.current) return;
-        const byNo = list.find((o) => t.includes(o.no));
-        const hit = byNo || list.find((o) => o.status !== 'ok') || list[0];
-        if (hit) {
-          append({ kind: 'bot', text: `帮您查到工单 ${hit.no} 的最新进度 👇` });
-          append({
-            kind: 'card',
-            card: {
-              title: hit.title,
-              no: hit.no,
-              status: [hit.status, hit.statusText],
-              rows: hit.detail.rows.slice(0, 4),
-              track: hit.detail.timeline.map((x) => x.txt),
-              on: Math.max(0, hit.detail.timeline.findIndex((x) => x.cur)),
-            },
-          });
-          append({ kind: 'result', text: `📍 当前状态：${hit.statusText}\n${hit.summary}` });
-        } else {
-          append({
-            kind: 'bot',
-            text: '您还没有工单，可以先点选下面事项办理',
-          });
-        }
-      } catch {
-        if (my !== abort.current) return;
-        append({ kind: 'bot', text: '暂时查不到工单信息，请稍后再试' });
-      }
-      setBusy(false);
-      return;
-    }
-
-    const key = recognizeIntent(t);
-    if (key && scenarios[key]) {
-      append({ kind: 'bot', text: `我来帮您办理「${scenarios[key].name}」。` });
-      setShowStepper(true);
-      setStep(1);
-      await sleep(500);
-      if (my !== abort.current) return;
-      await runScenario(scenarios[key], true);
-      return;
-    }
-
-    const maybeWeather = /天气|气温|温度|下雨|冷不冷|热不热|穿什么|紫外线/.test(t);
-    const maybeInstant = /(几号|日期|星期|几点|节气|现在什么时候)/.test(t);
-    append({
-      kind: 'searching',
-      text: maybeWeather ? '正在获取实时天气…' : maybeInstant ? '正在查询…' : '正在思考…',
-    });
-    const ans = await answerGeneral(t);
-    if (my !== abort.current) return;
-    setMsgs((prev) => prev.filter((m) => m.kind !== 'searching'));
-    if (ans.type === 'greet') {
-      append({ kind: 'bot', text: ans.text });
-    } else if (ans.type === 'weather') {
-      append({ kind: 'weather', loading: true });
-      try {
-        const data = await fetchLiveWeather();
-        if (my !== abort.current) return;
-        setMsgs((prev) =>
-          prev.map((m) => (m.kind === 'weather' && m.loading ? { kind: 'weather', data } : m)),
-        );
-        append({ kind: 'bot', text: '需要我帮您查别的日期，或看看农事建议吗？' });
-      } catch {
-        if (my !== abort.current) return;
-        setMsgs((prev) =>
-          prev.map((m) =>
-            m.kind === 'weather' && m.loading
-              ? { kind: 'weather', error: '暂时查不到天气，请稍后再试' }
-              : m,
-          ),
-        );
-      }
-    } else if (ans.type === 'fact') {
-      append({ kind: 'bot', text: ans.text });
-      append({ kind: 'bot', text: '办村里的事也可以直接跟我说～' });
-    } else if (ans.type === 'knowledge') {
-      append({
-        kind: 'bot',
-        text: `${ans.title}\n${ans.body}\n\n${ans.source}`,
+    try {
+      const result = await post<{ reply?: string }>('/assistant', {
+        text: photo ? '请判断图片适合办理哪种村务服务' : tip,
+        photo,
+        consent: true,
       });
-    } else {
-      append({
-        kind: 'bot',
-        text: '这个问题我暂时答不准，您可以换个问法，或告诉我要办的事（报修、反映问题、问政策等）。也可以点选下面的事项：',
+      if (run.current === id) say(result.reply || '未配置模型，请手动选择服务。');
+    } catch (e) {
+      if (run.current === id) info(String(e));
+    } finally {
+      if (run.current === id) setBusy(false);
+    }
+  }
+  function mic() {
+    if (recording) {
+      voice.current?.stop();
+      return;
+    }
+    try {
+      voice.current = createVoiceRecognizer({
+        onInterim: setText,
+        onEnd: (t) => {
+          record(false);
+          if (t) setText(t);
+        },
+        onError: (t) => {
+          record(false);
+          info(t);
+        },
       });
-      append({
-        kind: 'opts',
-        opts: Object.values(scenarios).slice(0, 6).map((s) => `${s.icon} ${s.name}`),
-      });
-    }
-    setBusy(false);
-    setShowStepper(false);
-  }
-
-  function onOptClick(label: string, pickId?: string) {
-    if (pickId && (window as unknown as { __optResolve?: Record<string, (v: string) => void> }).__optResolve?.[pickId]) {
-      (window as unknown as { __optResolve: Record<string, (v: string) => void> }).__optResolve[pickId](label);
-      setMsgs((prev) => prev.filter((m) => !(m.kind === 'opts' && m.pick === pickId)));
-      return;
-    }
-    // welcome / fallback chips
-    const hit = Object.values(scenarios).find((s) => label.includes(s.name));
-    if (hit) play(hit.key);
-    else sendText(label.replace(/^💬\s*/, ''));
-  }
-
-  function showVoiceUnsupported() {
-    append({ kind: 'bot', text: '当前浏览器不支持语音输入，请改用文字' });
-  }
-
-  function stopVoiceSession() {
-    voiceRef.current?.stop();
-    voiceRef.current = null;
-  }
-
-  function startVoiceSession() {
-    if (!isSpeechRecognitionSupported()) {
-      showVoiceUnsupported();
-      return;
-    }
-    if (voiceRef.current) return;
-
-    setListening(true);
-    setInterimText('');
-
-    const rec = createVoiceRecognizer({
-      onInterim: (t) => setInterimText(t),
-      onEnd: (final) => {
-        voiceRef.current = null;
-        setListening(false);
-        setInterimText('');
-        if (final) sendText(final);
-      },
-      onError: (msg) => {
-        voiceRef.current = null;
-        setListening(false);
-        setInterimText('');
-        if (msg) append({ kind: 'bot', text: msg });
-      },
-    });
-
-    voiceRef.current = rec;
-    rec.start();
-  }
-
-  function clearPressTimer() {
-    if (pressTimerRef.current) {
-      clearTimeout(pressTimerRef.current);
-      pressTimerRef.current = null;
+      record(true);
+      voice.current.start();
+    } catch {
+      info('当前浏览器不支持语音，请用文字输入。');
     }
   }
-
-  /** Touch: long-press to hold-to-talk. Desktop: long-press or short click toggles. */
-  function onMicPressStart(fromTouch: boolean) {
-    if (fromTouch) touchUsedRef.current = true;
-    else if (touchUsedRef.current) return;
-
-    longPressActiveRef.current = false;
-    clearPressTimer();
-    pressTimerRef.current = setTimeout(() => {
-      longPressActiveRef.current = true;
-      startVoiceSession();
-    }, LONG_PRESS_MS);
-  }
-
-  function onMicPressEnd(fromTouch: boolean) {
-    if (fromTouch) {
-      touchUsedRef.current = true;
-      window.setTimeout(() => {
-        touchUsedRef.current = false;
-      }, 400);
-    } else if (touchUsedRef.current) return;
-
-    clearPressTimer();
-
-    if (longPressActiveRef.current) {
-      longPressActiveRef.current = false;
-      stopVoiceSession();
-      return;
-    }
-
-    // Desktop short click: toggle listen on/off
-    if (!fromTouch) {
-      if (listening) stopVoiceSession();
-      else startVoiceSession();
-    }
-  }
-
-  function onMicPressCancel() {
-    clearPressTimer();
-    longPressActiveRef.current = false;
-  }
-
-  function onAttach(file: File | null) {
+  async function attach(file?: File) {
     if (!file) return;
-    setShowStepper(false);
-    setMsgs([
-      { kind: 'time', text: '今天' },
-      { kind: 'img', label: file.name },
-      { kind: 'bot', text: '收到您的图片啦～请问这张照片是要办哪件事？' },
-      {
-        kind: 'opts',
-        opts: ['📋 反映问题', '🔧 设施报修', '🏛️ 礼堂预约', '🎓 技能咨询', '🏥 医疗挂号'],
-      },
-    ]);
+    const id = run.current;
+    try {
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 10000000)
+        throw Error();
+      const img = await createImageBitmap(file),
+        scale = Math.min(1, 920 / Math.max(img.width, img.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width * scale;
+      canvas.height = img.height * scale;
+      canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height);
+      img.close();
+      const url = canvas.toDataURL('image/jpeg', 0.77);
+      if (url.length > 750000) throw Error();
+      if (id !== run.current) return;
+      setPhoto(url);
+      info('');
+      if (!draft) {
+        stage(0);
+        say('图片已在本机预览，确认提交时随申请上传。请选择用途。');
+      }
+    } catch {
+      info('请换用较小的 JPG、PNG 或 WebP 图片。');
+    }
   }
-
-  const featuredKeys = services.filter((s) => s.featured).map((s) => s.key);
-  const homeKeys = (featuredKeys.length ? featuredKeys : HOME_FEATURED).slice(0, 7);
-  const allKeys = (services.length ? services.map((s) => s.key) : Object.keys(scenarios)).filter(
-    (k) => scenarios[k],
+  function locate() {
+    const id = run.current;
+    if (!navigator.geolocation) {
+      info('无法定位，请填写地址');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (p) => {
+        if (id === run.current)
+          setText(p.coords.latitude.toFixed(5) + ',' + p.coords.longitude.toFixed(5));
+      },
+      () => info('定位失败，请填写地址'),
+      { timeout: 6000 },
+    );
+  }
+  const matches = resources.filter(
+    (r) => r.key === draft?.key && (r.title + r.description + r.date).includes(filter),
   );
-  const gridKeys = showAll ? allKeys : homeKeys;
-  const home = msgs.length === 1 && msgs[0].kind === 'welcome';
+  const controls = (keys: string[]) => (
+    <div className="options">
+      {keys
+        .filter((k) => forms[k])
+        .map((k) => (
+          <button disabled={busy} className="opt" key={k} onClick={() => start(k)}>
+            {forms[k].name}
+          </button>
+        ))}
+    </div>
+  );
+  const paused = busy || (!!draft && step !== 3) || !!choosing;
 
   return (
     <div className="app-shell village-shell">
       <aside className="side-panel">
-        <div className="brand"><ChatIcon name="brand" />未来乡村</div>
+        <div className="brand">
+          <ChatIcon name="brand" />
+          未来乡村
+        </div>
         <h2>AI 村小二</h2>
         <p>有问题，问村小二</p>
-        <button className="link" onClick={() => nav('/my')}><ChatIcon name="orders" />我的工单</button>
-        <button className="link" onClick={() => setDocOpen(true)}><ChatIcon name="doc" />需求文档</button>
-        <a className="link" href="/admin"><ChatIcon name="settings" />管理后台</a>
+        <button className="link" onClick={() => nav('/my')}>
+          <ChatIcon name="orders" />
+          我的工单
+        </button>
+        <button className="link" onClick={() => setDocOpen(true)}>
+          <ChatIcon name="doc" />
+          便民工具
+        </button>
+        <a className="link" href="/admin">
+          <ChatIcon name="settings" />
+          管理后台
+        </a>
       </aside>
 
       <div className="phone">
         <div className={home ? 'screen at-home' : 'screen'}>
           <div className="navbar">
             {home ? (
-              <div className="brand"><ChatIcon name="brand" />未来乡村</div>
+              <div className="brand">
+                <ChatIcon name="brand" />
+                未来乡村
+              </div>
             ) : (
               <>
-                <button className="back-btn show" aria-label="返回首页" onClick={goHome}><ChatIcon name="back" /></button>
+                <button className="back-btn show" aria-label="返回首页" onClick={goHome}>
+                  <ChatIcon name="back" />
+                </button>
                 <div className="avatar" />
                 <div className="tt">
                   <div className="n">AI 村小二</div>
-                  <div className="s"><span className="dot-online" />随时为您服务</div>
+                  <div className="s">
+                    <span className="dot-online" />
+                    随时为您服务
+                  </div>
                 </div>
               </>
             )}
-            <button className="guide" title="需求文档" aria-label="需求文档" onClick={() => setDocOpen(true)}><ChatIcon name="doc" /></button>
-            <button className="my-btn" onClick={() => nav('/my')}><ChatIcon name="person" />我的</button>
+            <button
+              className="guide"
+              title="历史、收藏与提醒"
+              aria-label="便民工具"
+              onClick={() => setDocOpen(true)}
+            >
+              <ChatIcon name="doc" />
+            </button>
+            <button className="my-btn" onClick={() => nav('/my')}>
+              <ChatIcon name="person" />
+              我的
+            </button>
           </div>
 
           {showStepper && (
             <div className="stepper">
               {(['识别', '确认', '采集', '摘要', '生单', '反馈'] as const).map((lbl, i) => {
-                const n = (i + 1) as Step;
+                const n = i + 1;
                 return (
-                  <div key={lbl} className={`step ${step === n ? 'active' : ''} ${step > n ? 'done' : ''}`}>
+                  <div
+                    key={lbl}
+                    className={`step ${step === n ? 'active' : ''} ${step > n ? 'done' : ''}`}
+                  >
                     <div className="circle">{n}</div>
                     <div className="lbl">{lbl}</div>
                   </div>
@@ -668,495 +609,357 @@ export default function ChatPage() {
           )}
 
           <div className="chat" ref={chatRef}>
-            {msgs.map((m, i) => {
-              if (m.kind === 'welcome') {
-                if (!home) return null;
-                return (
-                  <div className="welcome" key={i}>
-                    <div className="landscape">
-                      <h1>您好，<br />我是 <strong>AI 村小二</strong></h1>
-                      <p>村里的事，随时问我</p>
-                    </div>
-                    <section className="services">
-                      <div className="section-head">
-                        <h2>{showAll ? '全部服务' : '便民服务'}</h2>
-                        {showAll ? (
-                          <button onClick={() => setShowAll(false)}>收起<ChatIcon name="right" /></button>
-                        ) : (
-                          <button onClick={() => sendText('帮我查一下工单进度')}>查进度<ChatIcon name="right" /></button>
-                        )}
-                      </div>
-                      <div className="grid">
-                        {gridKeys.map((k) => {
-                          const s = scenarios[k];
-                          if (!s) return null;
-                          return (
-                            <button key={k} className="g" onClick={() => play(k)} disabled={busy}>
-                              <ChatIcon name={k} />{s.name}
-                            </button>
-                          );
-                        })}
-                        {!showAll && allKeys.some(k => !homeKeys.includes(k)) && (
-                          <button className="g" onClick={() => setShowAll(true)}>
-                            <ChatIcon name="more" />更多服务
-                          </button>
-                        )}
-                      </div>
-                    </section>
-                    <section className="prompts">
-                      <div className="section-head">
-                        <h2><ChatIcon name="stars" />试试这样问</h2>
-                        <button onClick={() => setQuestionGroup(v => (v + 1) % questions.length)}>
-                          <ChatIcon name="refresh" />换一换
+            {home && (
+              <div className="welcome">
+                <div className="landscape">
+                  <h1>
+                    您好，
+                    <br />
+                    我是 <strong>AI 村小二</strong>
+                  </h1>
+                  <p>村里的事，随时问我</p>
+                </div>
+                <section className="services">
+                  {notice && (
+                    <Link className="morelink" to="/my">
+                      {notice}
+                    </Link>
+                  )}
+                  <div className="section-head">
+                    <h2>{showAll ? '全部服务' : '便民服务'}</h2>
+                    {showAll ? (
+                      <button onClick={() => setShowAll(false)}>
+                        收起
+                        <ChatIcon name="right" />
+                      </button>
+                    ) : (
+                      <button onClick={() => sendText('帮我查一下工单进度')}>
+                        查进度
+                        <ChatIcon name="right" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid">
+                    {gridKeys.map((k) => {
+                      const s = forms[k];
+                      if (!s) return null;
+                      return (
+                        <button key={k} className="g" onClick={() => start(k)} disabled={busy}>
+                          <ChatIcon name={k} />
+                          {s.name}
                         </button>
-                      </div>
-                      <div aria-live="polite">
-                        {questions[questionGroup].map(q => (
-                          <button key={q} className="question" onClick={() => sendText(q)}>
-                            {q}<ChatIcon name="ask" />
-                          </button>
-                        ))}
-                      </div>
-                    </section>
+                      );
+                    })}
+                    {!showAll && allKeys.some((k) => !homeKeys.includes(k)) && (
+                      <button className="g" onClick={() => setShowAll(true)}>
+                        <ChatIcon name="more" />
+                        更多服务
+                      </button>
+                    )}
                   </div>
-                );
-              }
-              if (m.kind === 'time') return <div className="time-tip" key={i}>{m.text}</div>;
-              if (m.kind === 'bot')
-                return (
-                  <div className="msg bot" key={i}>
-                    <div className="av" />
-                    <div className="bubble">{m.text}</div>
+                </section>
+                {error && <p className="warning">{error}</p>}
+                <section className="prompts">
+                  <div className="section-head">
+                    <h2>
+                      <ChatIcon name="stars" />
+                      试试这样问
+                    </h2>
+                    <button onClick={() => setQuestionGroup((v) => (v + 1) % questions.length)}>
+                      <ChatIcon name="refresh" />
+                      换一换
+                    </button>
                   </div>
-                );
-              if (m.kind === 'user')
-                return (
-                  <div className="msg user" key={i}>
-                    <div className="bubble">{m.text}</div>
-                  </div>
-                );
-              if (m.kind === 'img')
-                return (
-                  <div className="msg user" key={i}>
-                    <div className="img-bubble">🖼️<small>{m.label}</small></div>
-                  </div>
-                );
-              if (m.kind === 'opts')
-                return (
-                  <div className="options" key={i}>
-                    {m.opts.map((o) => (
-                      <button key={o} className="opt" onClick={() => onOptClick(o, m.pick)}>{o}</button>
+                  <div aria-live="polite">
+                    {questions[questionGroup].map((q) => (
+                      <button key={q} className="question" onClick={() => sendText(q)}>
+                        {q}
+                        <ChatIcon name="ask" />
+                      </button>
                     ))}
                   </div>
-                );
-              if (m.kind === 'result') return <div className="result-tip" key={i}>{m.text}</div>;
-              if (m.kind === 'searching') return <div className="searching" key={i}>🔍 {m.text}</div>;
-              if (m.kind === 'weather') {
-                if (m.loading) {
-                  return (
-                    <div className="weather-card" key={i}>
-                      <div className="wc-h">
-                        <div>
-                          <div>📍 定位中…</div>
-                          <div style={{ fontSize: 11, opacity: 0.85 }}>正在获取实时天气</div>
-                        </div>
-                        <div style={{ fontSize: 36 }}>⏳</div>
-                      </div>
-                      <div className="wc-temp" style={{ fontSize: 16, fontWeight: 500 }}>加载中…</div>
-                      <div className="wc-src">数据来源：Open-Meteo 实时天气</div>
-                    </div>
-                  );
-                }
-                if (m.error || !m.data) {
-                  return (
-                    <div className="weather-card" key={i}>
-                      <div className="wc-h">
-                        <div>
-                          <div>📍 天气</div>
-                          <div style={{ fontSize: 11, opacity: 0.85 }}>实时</div>
-                        </div>
-                        <div style={{ fontSize: 36 }}>🌡️</div>
-                      </div>
-                      <div className="wc-temp" style={{ fontSize: 16, fontWeight: 500 }}>
-                        {m.error || '暂时查不到天气，请稍后再试'}
-                      </div>
-                      <div className="wc-src">数据来源：Open-Meteo 实时天气</div>
-                    </div>
-                  );
-                }
-                const w = m.data;
-                const range =
-                  w.low != null && w.high != null ? `${w.low}~${w.high}℃` : null;
-                return (
-                  <div className="weather-card" key={i}>
-                    <div className="wc-h">
-                      <div>
-                        <div>📍 {w.name}</div>
-                        <div style={{ fontSize: 11, opacity: 0.85 }}>实时</div>
-                      </div>
-                      <div style={{ fontSize: 36 }}>{w.emoji}</div>
-                    </div>
-                    <div className="wc-temp">
-                      {w.temp}℃{' '}
-                      <small style={{ fontSize: 14, fontWeight: 400 }}>{w.condition}</small>
-                    </div>
-                    <div className="wc-meta">
-                      {range && <span>{range}</span>}
-                      <span>{w.windLabel}</span>
-                      <span>湿度 {w.humidity}%</span>
-                    </div>
-                    <div className="wc-tip">{w.tip}</div>
-                    <div className="wc-src">数据来源：Open-Meteo 实时天气</div>
-                  </div>
-                );
-              }
-              if (m.kind === 'card') {
-                const c = m.card;
-                return (
-                  <div className="card" key={i}>
-                    <div className="card-h"><span>📄 {c.title}</span><span style={{ fontSize: 11, opacity: .9 }}>{c.no}</span></div>
-                    <div className="card-b">
-                      <span className={`badge ${c.status[0]}`}>{c.status[1]}</span>
-                      {c.rows.map((r) => (
-                        <div className="row" key={r[0]}><div className="k">{r[0]}</div><div>{r[1]}</div></div>
-                      ))}
-                    </div>
-                    <div className="track">
-                      {c.track.map((t, ti) => (
-                        <div className={`ts ${ti <= c.on ? 'on' : ''}`} key={t}><div className="d" />{t}</div>
-                      ))}
-                    </div>
-                  </div>
-                );
-              }
-              if (m.kind === 'avail') {
-                const a = m.avail;
-                return (
-                  <div className="avail-card" key={i}>
-                    <div className="ac-h">{a.title}</div>
-                    <div className="ac-b">
-                      {a.sections.map((s) => (
-                        <div key={s.name}>
-                          <div style={{ fontWeight: 600, margin: '6px 0 4px' }}>{s.name}</div>
-                          {s.slots.map((x) => (
-                            <div className="slot" key={x.nm}><span>{x.nm}</span><span className={`st ${x.st}`}>{x.label}</span></div>
-                          ))}
-                        </div>
-                      ))}
-                    </div>
-                    {a.tip && <div className="mc-tip">{a.tip}</div>}
-                  </div>
-                );
-              }
-              if (m.kind === 'menu') {
-                const menu = m.menu;
-                return (
-                  <div className="menu-card" key={i}>
-                    <div className="mc-h">{menu.title}</div>
-                    <div className="mc-b">
-                      {menu.cats.map((c) => (
-                        <div key={c.name}><div className="cat">{c.name}</div><div>{c.items}</div></div>
-                      ))}
-                    </div>
-                    {menu.tip && <div className="mc-tip">{menu.tip}</div>}
-                  </div>
-                );
-              }
-              if (m.kind === 'info') {
-                const p = m.info;
-                return (
-                  <div className="info-panel" key={i}>
-                    <div className="ip-h"><div className="t">{p.title}</div><div className="s">{p.sub}</div></div>
-                    <div className="ip-b">
-                      {p.body && <div dangerouslySetInnerHTML={{ __html: p.body }} />}
-                      {p.cadres?.map((c) => (
-                        <div className="cadre" key={c.name}>
-                          <div className="av">{c.av}</div>
-                          <div><div className="n">{c.name}</div><div className="r">{c.role} · {c.phone}</div></div>
-                        </div>
-                      ))}
-                      {p.communities?.map((c) => (
-                        <div className="comm" key={c.name}><b>{c.name}</b> · 网格长 {c.lead} · {c.households}</div>
-                      ))}
-                    </div>
-                  </div>
-                );
-              }
-              if (m.kind === 'med') {
-                return (
-                  <div className="med-slots" key={i}>
-                    <div className="ms-h">{m.med.title}</div>
-                    <div className="ms-b">
-                      {m.med.slots.map((s) => (
-                        <div className="slot-row" key={s.nm}><span>{s.nm}</span><span className={`st ${s.st}`}>{s.label}</span></div>
-                      ))}
-                    </div>
-                  </div>
-                );
-              }
-              return null;
-            })}
-          </div>
+                </section>
+              </div>
+            )}
 
-          <div className={`listen ${listening ? 'show' : ''}`}>
-            <div className="box">
-              <div style={{ fontSize: 15, marginBottom: 6 }}>正在聆听…</div>
-              {interimText && (
-                <div style={{ fontSize: 13, marginBottom: 6, minHeight: 20 }}>{interimText}</div>
-              )}
-              <div style={{ fontSize: 11, opacity: .85 }}>松开结束 · 说出您的问题</div>
-            </div>
+            {lines.map((m, i) => (
+              <div key={i} className={m.user ? 'msg user' : 'msg bot'}>
+                {!m.user && <div className="av" />}
+                <div className="bubble">
+                  {m.text}
+                  {m.id && (
+                    <Link className="morelink" to={'/my/' + m.id}>
+                      查看详情 ›
+                    </Link>
+                  )}
+                  {!m.user && (
+                    <button className="read" onClick={() => speak(m.text)}>
+                      朗读
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+            {!home && notice && (
+              <Link className="morelink" to="/my">
+                {notice}
+              </Link>
+            )}
+            {photo && (
+              <div className="pick">
+                <img width="100" src={photo} alt="图片预览" />
+                <button onClick={() => setPhoto('')}>移除图片</button>
+              </div>
+            )}
+            {photo && !draft && controls(['problem', 'repair', 'sell'])}
+            {(tip || photo) && catalog.vision && !draft && (
+              <div className="pick">
+                <button disabled={busy} onClick={model}>
+                  {photo ? '模型识图' : '智能解读'}
+                </button>
+              </div>
+            )}
+            {tip && (
+              <div className="pick">
+                <a
+                  href={'https://www.bing.com/search?q=' + encodeURIComponent(tip)}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  自行联网搜索 ↗
+                </a>
+              </div>
+            )}
+            {lines.some((m) => m.text.includes('EMS')) && (
+              <div className="pick">
+                <a href="https://www.ems.com.cn/" target="_blank" rel="noreferrer">
+                  EMS 查询 ↗
+                </a>
+              </div>
+            )}
+            {!home && !draft && !busy && controls(['manual', 'village'])}
+            {draft && form && (
+              <div className="pick">
+                {step === 1 && (
+                  <>
+                    {draft.key === 'health' && controls(['medical'])}
+                    {draft.key === 'policy' &&
+                      docs
+                        .filter((k) => k.category === 'policy')
+                        .map((k) => (
+                          <button
+                            key={k.id}
+                            onClick={() => bookmark((a) => [k, ...a.filter((t) => t.id !== k.id)])}
+                          >
+                            {saved.some((t) => t.id === k.id) ? '已收藏' : '收藏'} · {k.title}
+                          </button>
+                        ))}
+                    <button className="primary" onClick={() => stage(3)}>
+                      {draft.key === 'village'
+                        ? '联系村干部'
+                        : draft.key === 'policy'
+                          ? '预约咨询'
+                          : draft.key === 'health'
+                            ? '申请回电'
+                            : '确认办理'}
+                    </button>
+                  </>
+                )}
+                {step === 3 && choosing && (
+                  <>
+                    <h3>选择资源 · 演示排期</h3>
+                    <input
+                      placeholder="按日期、名称或技能筛选"
+                      value={filter}
+                      onChange={(e) => search(e.target.value)}
+                    />
+                    {!matches.length && <p>暂无匹配资源，请调整条件或联系村委。</p>}
+                    {matches.map((r) => (
+                      <button
+                        key={r.id}
+                        className="resource"
+                        disabled={!r.capacity}
+                        onClick={() => {
+                          say(r.date + ' ' + r.title, true);
+                          setDraft({ ...draft, item: r });
+                          search('');
+                        }}
+                      >
+                        <b>
+                          {r.date} {r.title} · 余 {r.capacity}
+                        </b>
+                        <span>
+                          {r.description} {r.price > 0 && '每份 ' + r.price + ' 元'}{' '}
+                          {r.points > 0 && r.points + ' 积分'}
+                        </span>
+                      </button>
+                    ))}
+                  </>
+                )}
+                {step === 3 && !choosing && current && (
+                  <>
+                    <h3>
+                      请填写{current}
+                      {current === '希望办理日期' ? '（YYYY-MM-DD）' : ''}
+                    </h3>
+                    {form.choices[current]?.map((v) => (
+                      <button key={v} onClick={() => answer(v)}>
+                        {v}
+                      </button>
+                    ))}
+                    {current === '位置' && <button onClick={locate}>获取定位，确认后发送</button>}
+                    {current === '反馈方式' && <p>匿名时请勿在内容或图片中留下身份信息。</p>}
+                  </>
+                )}
+                {step === 4 && (
+                  <>
+                    <h3>核对{form.name}申请</h3>
+                    {draft.item && (
+                      <p>
+                        {draft.item.date} {draft.item.title}{' '}
+                        {draft.item.price > 0 &&
+                          '线下结算 ' +
+                            (draft.item.price * Number(draft.values.数量 || 1)).toFixed(2) +
+                            ' 元'}
+                        {draft.key === 'redeem' && '扣减 ' + draft.item.points + ' 积分'}
+                      </p>
+                    )}
+                    {fields.map((k) => (
+                      <button
+                        className="resource"
+                        key={k}
+                        onClick={() => {
+                          stage(3);
+                          setDraft({ ...draft, editing: k });
+                          info('');
+                        }}
+                      >
+                        {k} · {draft.values[k]}　修改
+                      </button>
+                    ))}
+                    <p>
+                      派至{form.route}，仅供演示，请勿填写真实隐私数据。{photo ? '附图 1 张' : ''}
+                    </p>
+                    <button className="primary" onClick={submit}>
+                      确认提交
+                    </button>
+                  </>
+                )}
+                {step !== 5 && <button onClick={goHome}>取消办理</button>}
+              </div>
+            )}
+            {busy && <p role="status">正在处理…</p>}
+            {!home && error && (
+              <p className="warning" role="alert">
+                {error}
+              </p>
+            )}
           </div>
-
+          {recording && <p className="warning">正在聆听，轻触话筒结束并核对文字</p>}
           <div className="inputbar">
             <button
-              type="button"
-              className="mic"
+              className={'mic ' + (recording ? 'rec' : '')}
               aria-label="语音输入"
-              onClick={(e) => { if (e.detail === 0) onMicPressEnd(false); }}
-              title="长按说话（手机）/ 点击切换（电脑）"
-              onTouchStart={(e) => {
-                e.preventDefault();
-                onMicPressStart(true);
-              }}
-              onTouchEnd={(e) => {
-                e.preventDefault();
-                onMicPressEnd(true);
-              }}
-              onTouchCancel={() => {
-                onMicPressCancel();
-                if (listening) stopVoiceSession();
-              }}
-              onMouseDown={() => onMicPressStart(false)}
-              onMouseUp={() => onMicPressEnd(false)}
-              onMouseLeave={() => {
-                if (longPressActiveRef.current) {
-                  onMicPressCancel();
-                  stopVoiceSession();
-                } else {
-                  onMicPressCancel();
-                }
-              }}
-              onContextMenu={(e) => e.preventDefault()}
+              disabled={paused}
+              onClick={mic}
             >
               <ChatIcon name="mic" />
             </button>
             <input
+              aria-label="输入问题"
               value={text}
               onChange={(e) => setText(e.target.value)}
-              aria-label="输入问题"
+              onKeyDown={(e) => {
+                if (!e.nativeEvent.isComposing && e.key === 'Enter') sendText(text);
+              }}
+              placeholder={paused ? '请在上方选择' : current ? '请输入' + current : '有事问村小二…'}
+              disabled={paused}
               enterKeyHint="send"
-              onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && sendText(text)}
-              placeholder={inputHint}
-              disabled={busy && showStepper && !awaitingText}
             />
-            <label className="attach" title="上传图片">
-              <input type="file" accept="image/*" aria-label="上传图片" onChange={(e) => { onAttach(e.target.files?.[0] || null); e.target.value = ''; }} />
+            <label className="attach">
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                aria-label="上传图片"
+                disabled={busy}
+                onChange={(e) => {
+                  attach(e.target.files?.[0]);
+                  e.target.value = '';
+                }}
+              />
               <ChatIcon name="clip" />
             </label>
-            <button className="send" type="button" aria-label="发送" onClick={() => sendText(text)} disabled={!text.trim() || (busy && !awaitingText)}><ChatIcon name="send" /></button>
+            <button
+              className="send"
+              aria-label="发送"
+              disabled={paused || !text.trim()}
+              onClick={() => sendText(text)}
+            >
+              <ChatIcon name="send" />
+            </button>
           </div>
-          <small className="notice">内容由 AI 生成，仅供参考</small>
+          <small className="notice">演示环境 · 请勿提交真实个人信息</small>
         </div>
       </div>
-
-      <div className={`doc-modal ${docOpen ? 'show' : ''}`} onClick={(e) => e.target === e.currentTarget && setDocOpen(false)}>
-        <div className="doc-panel">
-          <div className="doc-h">
-            <div>📄 AI 村小二 · 需求文档摘要</div>
-            <button type="button" onClick={() => setDocOpen(false)}>×</button>
+      {docOpen && (
+        <div
+          className="doc-modal show"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDocOpen(false);
+          }}
+        >
+          <div className="doc-panel">
+            <div className="doc-h">
+              便民工具
+              <button aria-label="关闭" onClick={() => setDocOpen(false)}>
+                ×
+              </button>
+            </div>
+            <div className="doc-body pick">
+              <a href="/docs/需求文档摘要.md" target="_blank" rel="noreferrer">
+                需求资料
+              </a>
+              <h3>每日用药提醒（仅页面打开时）</h3>
+              <input type="time" value={alarm} onChange={(e) => alarmAt(e.target.value)} />
+              <label>
+                语音识别
+                <select
+                  defaultValue={localStorage.getItem('speechLang') || 'zh-CN'}
+                  onChange={(e) => localStorage.setItem('speechLang', e.target.value)}
+                >
+                  <option value="zh-CN">普通话</option>
+                  <option value="zh-HK">粤语（需设备支持）</option>
+                </select>
+              </label>
+              <h3>收藏与公告</h3>
+              {saved.map((x) => {
+                const live = docs.find((k) => k.id === x.id);
+                return (
+                  <p key={x.id}>
+                    {x.title} · {live ? (live.content === x.content ? '已收藏' : '有更新') : '已下架'}{' '}
+                    {live?.content}
+                    <button onClick={() => bookmark((a) => a.filter((k) => k.id !== x.id))}>移除</button>
+                  </p>
+                );
+              })}
+              {docs
+                .filter((x) => x.category === 'news')
+                .map((x) => (
+                  <p key={x.id}>
+                    {x.title} · {x.content}
+                  </p>
+                ))}
+              <h3>本机近期问答</h3>
+              <button onClick={() => saveHistory([])}>清空记录</button>
+              {history.map((l, i) => (
+                <p key={i}>
+                  {l.user ? '我' : '村小二'} · {l.text}
+                </p>
+              ))}
+            </div>
           </div>
-          <div className="doc-body" dangerouslySetInnerHTML={{ __html: docHtml }} />
         </div>
-      </div>
+      )}
     </div>
   );
 }
-
-function escapeHtml(s: string) {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function formatInline(s: string) {
-  return escapeHtml(s).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-}
-
-/** Minimal markdown → HTML for the requirements modal (headers, lists, paragraphs). */
-function renderDocMarkdown(md: string): string {
-  const lines = md.replace(/\r\n/g, '\n').split('\n');
-  const out: string[] = [];
-  let inList = false;
-  const closeList = () => {
-    if (inList) {
-      out.push('</ul>');
-      inList = false;
-    }
-  };
-  for (const raw of lines) {
-    const line = raw.trimEnd();
-    if (/^#{1,3}\s/.test(line)) {
-      closeList();
-      const level = line.match(/^#+/)![0].length;
-      const text = line.replace(/^#+\s*/, '');
-      const tag = level === 1 ? 'h3' : level === 2 ? 'h4' : 'h5';
-      out.push(`<${tag}>${formatInline(text)}</${tag}>`);
-    } else if (/^[-*·•]\s+/.test(line)) {
-      if (!inList) {
-        out.push('<ul>');
-        inList = true;
-      }
-      out.push(`<li>${formatInline(line.replace(/^[-*·•]\s+/, ''))}</li>`);
-    } else if (/^\d+\.\s+/.test(line)) {
-      closeList();
-      out.push(`<p class="doc-step">${formatInline(line)}</p>`);
-    } else if (line.trim() === '') {
-      closeList();
-    } else {
-      closeList();
-      out.push(`<p>${formatInline(line)}</p>`);
-    }
-  }
-  closeList();
-  return out.join('');
-}
-
-/** Inline fallback if `/docs/需求文档摘要.md` cannot be fetched. */
-const DOC_SUMMARY = `# AI 村小二 · 需求文档摘要
-
-Slogan：「有问题，问村小二」— 您的 AI 乡村生活助手
-
-## 一、产品定位与原则
-
-定位：以 AI 村小二 为核心入口的村民便民服务应用。
-
-原则：对话即服务 — 群众用说话 / 打字 / 附件描述需求，AI 理解意图后提供咨询、导引、代办填报、问题上报等服务。
-
-要解决的痛点：
-- 功能多、菜单复杂，老人不会用 → 一个对话框搞定
-- 不知道找哪个模块 → AI 自动识别意图
-- 政策文件看不懂 → 大白话解读本地政策
-- 有问题不知道找谁 → AI 引导填报并生成结构化工单
-- 服务分散在多个小程序 → 统一入口串联便民服务
-- 干部下班无人回应 → AI 7×24 先应答，复杂问题转人工
-
-## 二、核心架构与六步办事流程
-
-架构：村民输入 → AI 村小二（意图识别 / 多轮对话 / 知识问答 / 工单生成）→ 咨询 / 反馈 / 交易 / 活动 / 链接类服务 → 轻量管理后台。
-
-首页：两排服务卡片（4×2，末格「更多」）+ 示例提问气泡；点选卡片或自由描述均可进入办事。
-
-六步办事（办事类统一流程）：
-1. 识别场景 — 点选或话术匹配服务，加载提问模板
-2. 确认事项 — AI 复述理解，用户确认 / 纠正
-3. 采集信息 — 按模板逐项追问（一次一问，可预填，可语音 / 拍照）
-4. 确认摘要 — 汇总核对，可修改单项
-5. 自动生单 — 校验必填后写入工单并派单 / 审核
-6. 反馈结果 — 告知单号、时效；可查进度、可评价
-
-非办事类（天气、百科等）即问即答，不强制生单。
-
-## 三、三种输入方式
-
-- 打字：底部输入框，回车或点发送
-- 语音：长按麦克风说话（演示可模拟 ASR），适合老人
-- 附件：回形针上传图片，AI 引导选择对应办事场景
-
-## 四、十二场景详细说明
-
-### 1. 反映问题
-环境卫生、道路破损、噪音扰民、违建、邻里纠纷等上报。
-流程：选类型 → 位置与描述 → 建议拍照 → 是否匿名 → 确认摘要 → 生成问题反馈工单（FK）。
-派单按类型到环卫 / 基建 / 网格员；普通约 48 小时，安全隐患优先；办结后可回访。
-
-### 2. 设施报修
-路灯、健身器材、垃圾桶、监控等公共设施故障报修。
-流程：设施类型 → 位置 → 故障描述 → 现场照片 → 联系方式 → 生成报修工单（BX）。
-按设施类型派维修责任人；一般约 24 小时，影响安全立即响应；维修完成可上传照片关单。
-
-### 3. 卖农产品
-村民上架农产品、手工艺品、闲置物品。
-流程：品名 → 品类 / 数量规格 → 期望价格 → 商品照片 → 联系方式 → 生成上架审核单（SP）。
-村委审核通过后上架村民商城；审核一般当天完成，通过后通知卖家。
-
-### 4. 政策咨询
-养殖补贴、创业扶持、培训补贴、低保医保等政策问询。
-流程：描述个人情况 → AI 追问关键条件 → 知识库检索并用大白话解读办理地点与材料。
-通常不生单；可说「帮我预约去村委会」转预约服务单（YY）。
-
-### 5. 技能咨询
-电商、手工艺、驾驶、养殖加工等技能学习与培训咨询。
-流程：意向技能 → 现有基础 → 时间偏好 → 匹配镇/村课程与技能达人 → 可一键生成培训报名单（PX）。
-默认 RAG 答复 + 资源推荐；确认报名后开班提醒。
-
-### 6. 找活干
-村民求职、了解附近招工信息。
-流程：年龄 → 技能 / 经验 → 期望工种与全职兼职 → 联系方式 → 求职登记单（QZ）。
-AI 匹配招聘岗位展示；用户选中后可生成投递记录，由企业 / 村委对接。
-
-### 7. 老年订餐
-查看老年食堂菜单、预订次日餐食，可选送餐上门。
-流程：订餐日期 → 套餐选择 → 份数 → 是否送餐 → 联系人 → 订餐确认单（DC）。
-同步食堂侧确认取餐 / 配送；可取餐提醒与评价。
-
-### 8. 邻里互助
-搬家求助、借工具、临时照看、闲置交换等。
-流程：需求类型 → 具体描述 → 期望时间与地点 → 联系方式 → 互助需求单（HZ）。
-公开发布到邻里圈，AI 可推荐可能帮忙的邻居；完成后双方确认，可记积分。
-
-### 9. 礼堂预约
-红白喜事及家宴：预约文化礼堂场地、厨师与菜单。
-流程：宴席类型 → 日期 / 午晚场 → 桌数 → 查场地与厨师档期 → 选厨师 → 菜单套餐可调 → 确认 → 礼堂预约单（LT）。
-村委礼堂管理员与厨师确认后锁定档期；白事等紧急预约优先协调。
-
-### 10. 医疗挂号
-预约乡镇卫生院 / 县级医院科室号源。
-流程：挂号 / 查院 → 医院与科室 → 查余号时段 → 就诊人信息 → 预约挂号单（GH）。
-就诊前提醒到院取号；可与健康咨询互相跳转。
-
-### 11. 健康咨询
-常见症状了解、用药提醒、是否需要就医导引（含免责声明）。
-流程：症状描述 → 追问年龄 / 用药史等 → 大白话建议；紧急引导拨打 120。
-通常不生单；可说「帮我挂号」转入医疗挂号流程。
-
-### 12. 村务公开
-村概况、班子成员、村社网格、村约村规等公开信息查询（示例：长兴县龙溪村）。
-流程：点选或询问类别 → 结构化面板展示 → 可一键联系 / 预约村干部。
-不生单；信息由后台村务公开模块维护更新。
-
-## 五、我的 · 工单中心
-
-入口：右上角「我的」。
-能力：用户信息与进行中 / 待确认 / 已完成统计；分类筛选；工单卡片列表；详情含完整字段与处理进度时间线。
-联动：详情可「问 AI 查进度」；对话中说单号或「进度怎么样了」即可查状态。
-
-## 六、管理后台模块
-
-路径前缀 /admin（登录 /admin/login）。
-- 概览：后台首页
-- 工单：受理 / 完成问题、报修、预约等工单
-- 村务公开：村概况、班子、网格、村规维护
-- 服务配置：服务开关与首页展示项、采集模板
-- 知识库：政策 / FAQ 等知识条目 CRUD
-
-## 七、通用问答
-
-- 今日天气：温度、风力、湿度、农事 / 生活建议
-- 百科常识：节气、保存方法等，大白话 + 来源标注
-- 联网搜索摘要：其它日常疑问
-- 闲聊问候：自然回应并引导可办事项
-
-## 八、完整文档路径（仓库 docs/）
-
-- docs/未来乡村AI版-便民服务需求清单.md — 唯一需求文档（十二场景、六步、工单、后台与分期；附录含九场景功能域梳理）
-- docs/未来乡村AI版-技术框架与预算.html — 技术选型与成本
-- docs/未来乡村AI版原型.html — 原型交互（仓库内文件）
-- docs/AI村小二-产品演示-3.pptx — 产品演示文稿
-- README.md — 工程说明与功能列表
-
-项目地址：https://github.com/deemojiang/ai-cunxiaoer
-原型地址：https://deemojiang.github.io/PR/ai-cunxiaoer/
-在线演示：https://ai-cunxiaoer.onrender.com`;

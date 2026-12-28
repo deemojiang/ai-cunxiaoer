@@ -1,5 +1,5 @@
-import { Navigate, Route, Routes, useSearchParams } from 'react-router-dom';
-import { useEffect } from 'react';
+import { Navigate, Route, Routes } from 'react-router-dom';
+
 import ChatPage from './pages/user/ChatPage';
 import MyPage from './pages/user/MyPage';
 import AdminLayout from './pages/admin/AdminLayout';
@@ -10,29 +10,17 @@ import VillagePage from './pages/admin/VillagePage';
 import ServicesPage from './pages/admin/ServicesPage';
 import KnowledgePage from './pages/admin/KnowledgePage';
 
-function ChatWithQuery() {
-  const [sp] = useSearchParams();
-  const q = sp.get('q');
-  useEffect(() => {
-    if (q) {
-      // stash for ChatPage to pick up once — dispatch custom event
-      setTimeout(() => {
-        window.dispatchEvent(new CustomEvent('ai-send', { detail: q }));
-      }, 300);
-    }
-  }, [q]);
-  return <ChatPage />;
-}
-
+import Resources from './pages/admin/Resources';
 export default function App() {
   return (
     <Routes>
-      <Route path="/" element={<ChatWithQuery />} />
+      <Route path="/" element={<ChatPage />} />
       <Route path="/my" element={<MyPage />} />
       <Route path="/my/:id" element={<MyPage />} />
       <Route path="/admin" element={<AdminLayout />}>
         <Route path="login" element={<LoginPage />} />
         <Route index element={<Dashboard />} />
+        <Route path="resources" element={<Resources />} />
         <Route path="orders" element={<OrdersPage />} />
         <Route path="village" element={<VillagePage />} />
         <Route path="services" element={<ServicesPage />} />

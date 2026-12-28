@@ -31,6 +31,7 @@ export default function ServicesPage() {
         <table className="admin-table">
           <thead>
             <tr>
+              <th>派单与采集</th>
               <th>排序</th>
               <th>服务</th>
               <th>标签</th>
@@ -41,6 +42,37 @@ export default function ServicesPage() {
           <tbody>
             {list.map((s) => (
               <tr key={s.key}>
+                <td>
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const data = new FormData(e.currentTarget);
+                      try {
+                        await api.patchService(s.key, {
+                          route: String(data.get('route')),
+                          extra: String(data.get('extra')),
+                          sort: Number(data.get('sort')),
+                        });
+                        setMsg('已保存');
+                        load();
+                      } catch (e) {
+                        setMsg(String(e));
+                      }
+                    }}
+                  >
+                    <input name="route" aria-label="岗位" defaultValue={s.route} required />
+                    <input name="extra" defaultValue={s.extra} placeholder="附加必填字段（中文）" />
+                    <input
+                      name="sort"
+                      aria-label="排序"
+                      defaultValue={s.sort}
+                      type="number"
+                      min="0"
+                      required
+                    />
+                    <button className="btn sm">保存</button>
+                  </form>
+                </td>
                 <td>{s.sort}</td>
                 <td>
                   {s.icon} {s.name}

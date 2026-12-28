@@ -7,12 +7,18 @@ function redirectAdminLogin() {
   }
 }
 
-async function req<T>(url: string, init?: RequestInit): Promise<T> {
+export async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const token = localStorage.getItem('admin_token');
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(init?.headers as Record<string, string>),
   };
+  let device = localStorage.getItem('resident');
+  if (!device) {
+    device = crypto.randomUUID();
+    localStorage.setItem('resident', device);
+  }
+  headers['X-Resident'] = device;
   if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(`${BASE}${url}`, { ...init, headers });
   if (!res.ok) {
@@ -20,9 +26,7 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
     const message = (err.error || '请求失败') as string;
     // Login failures stay on the form; session expiry redirects to re-login.
     const isLoginAttempt = url === '/admin/login';
-    const isAuthFailure =
-      !isLoginAttempt &&
-      (res.status === 401 || /未登录|过期/.test(message));
+    const isAuthFailure = !isLoginAttempt && (res.status === 401 || /未登录|过期/.test(message));
     if (isAuthFailure) redirectAdminLogin();
     throw new Error(message);
   }
@@ -31,6 +35,8 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 
 export type User = { id: string; name: string; phone: string; group: string };
 export type ServiceItem = {
+  route?: string;
+  extra?: string;
   key: string;
   name: string;
   icon: string;
@@ -42,6 +48,15 @@ export type ServiceItem = {
 };
 export type TimelineItem = { t: string; txt: string; cur?: boolean };
 export type Order = {
+  service?: string;
+  photo?: string;
+  priority?: boolean;
+  route?: string;
+  rating?: number;
+  cancelled?: boolean;
+  points?: number;
+  hours?: number;
+  amount?: number;
   id: string;
   no: string;
   cat: string;
@@ -85,6 +100,28 @@ export type WeatherResponse = {
   };
 };
 
+export type Resource = {
+  id: string;
+  key: string;
+  title: string;
+  description: string;
+  capacity: number;
+  points: number;
+  price: number;
+  date: string;
+  active: boolean;
+};
+export type Form = {
+  name: string;
+  prefix: string;
+  fields: string[];
+  choices: Record<string, string[]>;
+  resource?: boolean;
+  route: string;
+};
+export type Catalog = { forms: Record<string, Form>; resources: Resource[]; vision: boolean };
+export const post = <T>(path: string, body: unknown) =>
+  req<T>(path, { method: 'POST', body: JSON.stringify(body) });
 export const api = {
   me: () => req<User>('/me'),
   services: () => req<ServiceItem[]>('/services'),
@@ -108,15 +145,17 @@ export const api = {
       body: JSON.stringify({ username, password }),
     }),
   adminOrders: () => req<Order[]>('/admin/orders'),
-  patchOrder: (id: string, body: { status?: string; statusText?: string; note?: string }) =>
-    req<Order>(`/orders/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  patchOrder: (
+    id: string,
+    body: { hours?: number; status?: string; statusText?: string; note?: string },
+  ) => req<{ ok: boolean }>(`/orders/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   adminServices: () => req<ServiceItem[]>('/admin/services'),
   patchService: (key: string, body: Partial<ServiceItem>) =>
     req<ServiceItem>(`/admin/services/${key}`, { method: 'PATCH', body: JSON.stringify(body) }),
   putVillage: (body: Partial<Village>) =>
     req<Village>('/admin/village', { method: 'PUT', body: JSON.stringify(body) }),
   adminKnowledge: () => req<Knowledge[]>('/admin/knowledge'),
-  addKnowledge: (body: Omit<Knowledge, 'id'>) =>
+  addKnowledge: (body: Partial<Knowledge>) =>
     req<Knowledge>('/admin/knowledge', { method: 'POST', body: JSON.stringify(body) }),
   delKnowledge: (id: string) => req<{ ok: boolean }>(`/admin/knowledge/${id}`, { method: 'DELETE' }),
 };

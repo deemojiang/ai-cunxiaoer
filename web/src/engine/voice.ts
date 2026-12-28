@@ -74,7 +74,7 @@ export function createVoiceRecognizer(callbacks: VoiceCallbacks): VoiceRecognize
   if (!Ctor) throw new Error('SpeechRecognition unsupported');
 
   const rec = new Ctor();
-  rec.lang = 'zh-CN';
+  rec.lang = localStorage.getItem('speechLang') || 'zh-CN';
   rec.continuous = false;
   rec.interimResults = true;
 
