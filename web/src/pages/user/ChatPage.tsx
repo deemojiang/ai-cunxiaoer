@@ -7,6 +7,13 @@ import { createVoiceRecognizer, isSpeechRecognitionSupported, type VoiceRecogniz
 import { fetchLiveWeather } from '../../engine/weather';
 import type { ChatMsg, Ctx, Scenario, Step } from '../../engine/types';
 import { tpl } from '../../engine/types';
+import { ChatIcon } from './ChatIcon';
+
+const questions = [
+  ['村口的路灯坏了，怎么报修？', '今天的天气怎么样？', '现在是什么节气？'],
+  ['村里有哪些惠农补贴？', '今天几号，星期几？', '村干部怎么联系？'],
+  ['老年食堂怎么订餐？', '想卖自家的农产品，怎么办？', '附近有招工的吗？'],
+];
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -25,12 +32,13 @@ export default function ChatPage() {
   const [text, setText] = useState('');
   const [listening, setListening] = useState(false);
   const [interimText, setInterimText] = useState('');
+  const [questionGroup, setQuestionGroup] = useState(0);
   const [showAll, setShowAll] = useState(false);
   const [docOpen, setDocOpen] = useState(false);
   const [docHtml, setDocHtml] = useState(() => renderDocMarkdown(DOC_SUMMARY));
   const [busy, setBusy] = useState(false);
   const [awaitingText, setAwaitingText] = useState(false);
-  const [inputHint, setInputHint] = useState('说句话或打字，问村小二…');
+  const [inputHint, setInputHint] = useState('有事问村小二…');
   const chatRef = useRef<HTMLDivElement>(null);
   const abort = useRef(0);
   const textWaiter = useRef<TextWaiter | null>(null);
@@ -74,7 +82,8 @@ export default function ChatPage() {
   }, []);
 
   useEffect(() => {
-    if (chatRef.current) chatRef.current.scrollTop = chatRef.current.scrollHeight;
+    const chat = chatRef.current;
+    if (chat) chat.scrollTop = msgs.length === 1 && msgs[0].kind === 'welcome' ? 0 : chat.scrollHeight;
   }, [msgs]);
 
   useEffect(() => {
@@ -100,11 +109,12 @@ export default function ChatPage() {
     abort.current++;
     textWaiter.current = null;
     setAwaitingText(false);
-    setInputHint('说句话或打字，问村小二…');
+    setInputHint('有事问村小二…');
     setBusy(false);
     setShowStepper(false);
     setStep(0);
     setShowAll(false);
+    setText('');
     setMsgs([{ kind: 'welcome' }]);
   };
 
@@ -154,7 +164,7 @@ export default function ChatPage() {
         settled = true;
         textWaiter.current = null;
         setAwaitingText(false);
-        setInputHint('说句话或打字，问村小二…');
+        setInputHint('有事问村小二…');
         resolve(v);
       };
       textWaiter.current = { resolve: finish, my, placeholder };
@@ -180,8 +190,10 @@ export default function ChatPage() {
     const ctx: Ctx = {};
     setBusy(true);
     setShowStepper(true);
-    setMsgs([{ kind: 'time', text: '今天' }]);
-    if (!skipUserLabel) append({ kind: 'user', text: `${sc.icon} ${sc.name}` });
+    if (!skipUserLabel) {
+      setStep(0);
+      setMsgs([{ kind: 'time', text: '今天' }, { kind: 'user', text: sc.name }]);
+    }
     await sleep(300);
     if (my !== abort.current) return;
 
@@ -386,7 +398,8 @@ export default function ChatPage() {
     setText('');
     const my = ++abort.current;
     setBusy(true);
-    setShowStepper(true);
+    setShowStepper(false);
+    setStep(0);
     setMsgs([{ kind: 'time', text: '今天' }, { kind: 'user', text: t }]);
     await sleep(300);
     if (my !== abort.current) return;
@@ -395,6 +408,7 @@ export default function ChatPage() {
     if (isOrderStatusQuery(t)) {
       try {
         const list = await api.orders();
+        if (my !== abort.current) return;
         const byNo = list.find((o) => t.includes(o.no));
         const hit = byNo || list.find((o) => o.status !== 'ok') || list[0];
         if (hit) {
@@ -418,6 +432,7 @@ export default function ChatPage() {
           });
         }
       } catch {
+        if (my !== abort.current) return;
         append({ kind: 'bot', text: '暂时查不到工单信息，请稍后再试' });
       }
       setBusy(false);
@@ -426,7 +441,8 @@ export default function ChatPage() {
 
     const key = recognizeIntent(t);
     if (key && scenarios[key]) {
-      append({ kind: 'bot', text: `🔍 听懂啦～您是想「${scenarios[key].name}」，我来帮您办理 👇` });
+      append({ kind: 'bot', text: `我来帮您办理「${scenarios[key].name}」。` });
+      setShowStepper(true);
       setStep(1);
       await sleep(500);
       if (my !== abort.current) return;
@@ -605,34 +621,36 @@ export default function ChatPage() {
     (k) => scenarios[k],
   );
   const gridKeys = showAll ? allKeys : homeKeys;
+  const home = msgs.length === 1 && msgs[0].kind === 'welcome';
 
   return (
-    <div className="app-shell">
+    <div className="app-shell village-shell">
       <aside className="side-panel">
-        <h1>AI 村小二</h1>
-        <div className="sub">对话即服务 · 村民便民完整应用</div>
-        <div className="link" onClick={() => setDocOpen(true)}>📄 查看需求文档</div>
-        <a className="link" href="/admin">⚙️ 管理后台</a>
-        <div className="link" onClick={() => nav('/my')}>👤 我的工单</div>
+        <div className="brand"><ChatIcon name="brand" />未来乡村</div>
+        <h2>AI 村小二</h2>
+        <p>有问题，问村小二</p>
+        <button className="link" onClick={() => nav('/my')}><ChatIcon name="orders" />我的工单</button>
+        <button className="link" onClick={() => setDocOpen(true)}><ChatIcon name="doc" />需求文档</button>
+        <a className="link" href="/admin"><ChatIcon name="settings" />管理后台</a>
       </aside>
 
       <div className="phone">
-        <div className="screen">
-          <div className="statusbar">
-            <span>9:00</span>
-            <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-              <span className="status-doc" onClick={() => setDocOpen(true)}>📄 需求文档</span>
-              <span>5G 100%</span>
-            </div>
-          </div>
+        <div className={home ? 'screen at-home' : 'screen'}>
           <div className="navbar">
-            <button className={`back-btn ${msgs[0]?.kind === 'welcome' ? '' : 'show'}`} onClick={goHome}>‹</button>
-            <div className="avatar">🤖</div>
-            <div className="tt">
-              <div className="n">AI 村小二</div>
-              <div className="s"><span className="dot-online" /> 在线 · 7×24 为您服务</div>
-            </div>
-            <button className="my-btn" onClick={() => nav('/my')}>👤 我的</button>
+            {home ? (
+              <div className="brand"><ChatIcon name="brand" />未来乡村</div>
+            ) : (
+              <>
+                <button className="back-btn show" aria-label="返回首页" onClick={goHome}><ChatIcon name="back" /></button>
+                <div className="avatar" />
+                <div className="tt">
+                  <div className="n">AI 村小二</div>
+                  <div className="s"><span className="dot-online" />随时为您服务</div>
+                </div>
+              </>
+            )}
+            <button className="guide" title="需求文档" aria-label="需求文档" onClick={() => setDocOpen(true)}><ChatIcon name="doc" /></button>
+            <button className="my-btn" onClick={() => nav('/my')}><ChatIcon name="person" />我的</button>
           </div>
 
           {showStepper && (
@@ -652,37 +670,54 @@ export default function ChatPage() {
           <div className="chat" ref={chatRef}>
             {msgs.map((m, i) => {
               if (m.kind === 'welcome') {
+                if (!home) return null;
                 return (
                   <div className="welcome" key={i}>
-                    <div className="hi">
-                      <div style={{ fontSize: 22 }}>🤖</div>
-                      <div>
-                        您好，我是 <b>AI 村小二</b>，您的乡村生活助手！
-                        <br />下面这些事我都能帮您办，点一下开始，或直接对我说话 👇
+                    <div className="landscape">
+                      <h1>您好，<br />我是 <strong>AI 村小二</strong></h1>
+                      <p>村里的事，随时问我</p>
+                    </div>
+                    <section className="services">
+                      <div className="section-head">
+                        <h2>{showAll ? '全部服务' : '便民服务'}</h2>
+                        {showAll ? (
+                          <button onClick={() => setShowAll(false)}>收起<ChatIcon name="right" /></button>
+                        ) : (
+                          <button onClick={() => sendText('帮我查一下工单进度')}>查进度<ChatIcon name="right" /></button>
+                        )}
                       </div>
-                    </div>
-                    <div className="grid">
-                      {gridKeys.map((k) => {
-                        const s = scenarios[k];
-                        if (!s) return null;
-                        return (
-                          <button key={k} className="g" onClick={() => play(k)} disabled={busy}>
-                            <span className="ic">{s.icon}</span>
-                            <span className="nm">{s.name}</span>
+                      <div className="grid">
+                        {gridKeys.map((k) => {
+                          const s = scenarios[k];
+                          if (!s) return null;
+                          return (
+                            <button key={k} className="g" onClick={() => play(k)} disabled={busy}>
+                              <ChatIcon name={k} />{s.name}
+                            </button>
+                          );
+                        })}
+                        {!showAll && allKeys.some(k => !homeKeys.includes(k)) && (
+                          <button className="g" onClick={() => setShowAll(true)}>
+                            <ChatIcon name="more" />更多服务
                           </button>
-                        );
-                      })}
-                      <button className="g more" onClick={() => setShowAll((v) => !v)}>
-                        <span className="ic">{showAll ? '⬆️' : '➕'}</span>
-                        <span className="nm">{showAll ? '收起' : '更多'}</span>
-                      </button>
-                    </div>
-                    <div className="ask-hi">💬 也可以随便问我：天气、节气农事、百科常识等日常问题～</div>
-                    <div className="options flat">
-                      {['今天天气怎么样', '今天几号', '现在是什么节气'].map((q) => (
-                        <div key={q} className="opt" onClick={() => sendText(q)}>💬 {q}</div>
-                      ))}
-                    </div>
+                        )}
+                      </div>
+                    </section>
+                    <section className="prompts">
+                      <div className="section-head">
+                        <h2><ChatIcon name="stars" />试试这样问</h2>
+                        <button onClick={() => setQuestionGroup(v => (v + 1) % questions.length)}>
+                          <ChatIcon name="refresh" />换一换
+                        </button>
+                      </div>
+                      <div aria-live="polite">
+                        {questions[questionGroup].map(q => (
+                          <button key={q} className="question" onClick={() => sendText(q)}>
+                            {q}<ChatIcon name="ask" />
+                          </button>
+                        ))}
+                      </div>
+                    </section>
                   </div>
                 );
               }
@@ -690,21 +725,19 @@ export default function ChatPage() {
               if (m.kind === 'bot')
                 return (
                   <div className="msg bot" key={i}>
-                    <div className="av">🤖</div>
+                    <div className="av" />
                     <div className="bubble">{m.text}</div>
                   </div>
                 );
               if (m.kind === 'user')
                 return (
                   <div className="msg user" key={i}>
-                    <div className="av">👤</div>
                     <div className="bubble">{m.text}</div>
                   </div>
                 );
               if (m.kind === 'img')
                 return (
                   <div className="msg user" key={i}>
-                    <div className="av">👤</div>
                     <div className="img-bubble">🖼️<small>{m.label}</small></div>
                   </div>
                 );
@@ -712,7 +745,7 @@ export default function ChatPage() {
                 return (
                   <div className="options" key={i}>
                     {m.opts.map((o) => (
-                      <div key={o} className="opt" onClick={() => onOptClick(o, m.pick)}>{o}</div>
+                      <button key={o} className="opt" onClick={() => onOptClick(o, m.pick)}>{o}</button>
                     ))}
                   </div>
                 );
@@ -878,6 +911,9 @@ export default function ChatPage() {
           <div className="inputbar">
             <button
               type="button"
+              className="mic"
+              aria-label="语音输入"
+              onClick={(e) => { if (e.detail === 0) onMicPressEnd(false); }}
               title="长按说话（手机）/ 点击切换（电脑）"
               onTouchStart={(e) => {
                 e.preventDefault();
@@ -903,24 +939,24 @@ export default function ChatPage() {
               }}
               onContextMenu={(e) => e.preventDefault()}
             >
-              🎙️
+              <ChatIcon name="mic" />
             </button>
             <input
               value={text}
               onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && sendText(text)}
+              aria-label="输入问题"
+              enterKeyHint="send"
+              onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && sendText(text)}
               placeholder={inputHint}
               disabled={busy && showStepper && !awaitingText}
             />
-            <label className="attach-btn" title="附件" style={{ cursor: 'pointer' }}>
-              <input type="file" accept="image/*" hidden onChange={(e) => { onAttach(e.target.files?.[0] || null); e.target.value = ''; }} />
-              <span style={{
-                width: 36, height: 36, borderRadius: '50%', background: '#fff', border: '1px solid var(--line)',
-                display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 16,
-              }}>📎</span>
+            <label className="attach" title="上传图片">
+              <input type="file" accept="image/*" aria-label="上传图片" onChange={(e) => { onAttach(e.target.files?.[0] || null); e.target.value = ''; }} />
+              <ChatIcon name="clip" />
             </label>
-            <button className="send" type="button" onClick={() => sendText(text)} disabled={busy && showStepper && !awaitingText}>➤</button>
+            <button className="send" type="button" aria-label="发送" onClick={() => sendText(text)} disabled={!text.trim() || (busy && !awaitingText)}><ChatIcon name="send" /></button>
           </div>
+          <small className="notice">内容由 AI 生成，仅供参考</small>
         </div>
       </div>
 
