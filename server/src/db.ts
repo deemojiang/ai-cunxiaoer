@@ -357,3 +357,17 @@ export function genOrderNo(prefix: string) {
 }
 
 export { now, uuid };
+
+// Restrict read-only summaries to scalar fields. Never clone or return attachment bodies.
+export function overviewRows() {
+  const db = cache ?? loadDb();
+  return db.orders.map(({ time, userId, title, cancelled, status, service, amount }) => ({
+    time,
+    userId,
+    title,
+    cancelled,
+    status,
+    service,
+    amount,
+  }));
+}

@@ -7,6 +7,7 @@ export const DEFAULT_LOCATION = {
 };
 
 export type WeatherView = {
+  source: string;
   name: string;
   temp: number;
   condition: string;
@@ -89,6 +90,7 @@ export function toWeatherView(res: WeatherResponse): WeatherView {
   const level = windLevel(res.current.wind_speed_10m);
   const dir = windDirLabel(res.current.wind_direction_10m);
   return {
+    source: res.source || 'Open-Meteo',
     name: res.name,
     temp: Math.round(res.current.temperature_2m),
     condition,
@@ -102,7 +104,9 @@ export function toWeatherView(res: WeatherResponse): WeatherView {
 }
 
 /** 浏览器定位；失败/超时则回落长兴 */
-export function resolveLocation(timeoutMs = 4000): Promise<{ name: string; lat: number; lon: number }> {
+export function resolveLocation(
+  timeoutMs = 4000,
+): Promise<{ name: string; lat: number; lon: number }> {
   return new Promise((resolve) => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       resolve({ ...DEFAULT_LOCATION });
@@ -135,6 +139,39 @@ export function resolveLocation(timeoutMs = 4000): Promise<{ name: string; lat: 
 
 export async function fetchLiveWeather(): Promise<WeatherView> {
   const loc = await resolveLocation();
-  const res = await api.weather(loc.lat, loc.lon, loc.name);
-  return toWeatherView(res);
+  const lat = Number(loc.lat.toFixed(2)),
+    lon = Number(loc.lon.toFixed(2));
+  try {
+    return toWeatherView(await api.weather(lat, lon, loc.name));
+  } catch {
+    const query = new URLSearchParams({
+      latitude: String(lat),
+      longitude: String(lon),
+      current: 'temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m',
+      timezone: 'Asia/Shanghai',
+    });
+    const reply = await fetch('https://api.open-meteo.com/v1/forecast?' + query, {
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!reply.ok) throw Error('暂时无法获取天气，请稍后重试');
+    const { current } = await reply.json();
+    if (
+      !current ||
+      ![
+        current.temperature_2m,
+        current.relative_humidity_2m,
+        current.wind_speed_10m,
+        current.wind_direction_10m,
+        current.weather_code,
+      ].every(Number.isFinite)
+    )
+      throw Error('天气数据不完整');
+    return toWeatherView({
+      current,
+      lat,
+      lon,
+      name: loc.name,
+      daily: { temperature_2m_max: null, temperature_2m_min: null },
+    });
+  }
 }

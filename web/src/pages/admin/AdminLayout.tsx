@@ -6,7 +6,7 @@ export default function AdminLayout() {
   const nav = useNavigate();
   const token = localStorage.getItem('admin_token');
   if (!token && loc.pathname !== '/admin/login') {
-    return <Navigate to="/admin/login" replace />;
+    return <Navigate to="/admin/login" state={{ next: loc.pathname }} replace />;
   }
 
   if (loc.pathname === '/admin/login') return <Outlet />;
@@ -30,7 +30,11 @@ export default function AdminLayout() {
           </a>
           <button
             className="btn sm ghost"
-            style={{ color: '#fff', borderColor: 'rgba(255,255,255,.5)', background: 'transparent' }}
+            style={{
+              color: '#fff',
+              borderColor: 'rgba(255,255,255,.5)',
+              background: 'transparent',
+            }}
             onClick={() => {
               void post('/admin/logout', {}).catch(() => {});
               localStorage.removeItem('admin_token');

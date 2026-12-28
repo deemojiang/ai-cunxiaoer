@@ -20,7 +20,11 @@ export async function req<T>(url: string, init?: RequestInit): Promise<T> {
   }
   headers['X-Resident'] = device;
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`${BASE}${url}`, { ...init, headers });
+  const res = await fetch(`${BASE}${url}`, {
+    signal: AbortSignal.timeout(20000),
+    ...init,
+    headers,
+  });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
     const message = (err.error || '请求失败') as string;
@@ -80,9 +84,16 @@ export type Village = {
   grids: { name: string; lead: string; households: string }[];
   rulesHtml: string;
 };
-export type Knowledge = { id: string; title: string; content: string; tags: string[]; category: string };
+export type Knowledge = {
+  id: string;
+  title: string;
+  content: string;
+  tags: string[];
+  category: string;
+};
 
 export type WeatherResponse = {
+  source?: string;
   name: string;
   lat: number;
   lon: number;
@@ -119,7 +130,12 @@ export type Form = {
   resource?: boolean;
   route: string;
 };
-export type Catalog = { forms: Record<string, Form>; resources: Resource[]; vision: boolean };
+export type Catalog = {
+  addressEnabled?: boolean;
+  forms: Record<string, Form>;
+  resources: Resource[];
+  vision: boolean;
+};
 export const post = <T>(path: string, body: unknown) =>
   req<T>(path, { method: 'POST', body: JSON.stringify(body) });
 export const api = {
@@ -134,7 +150,8 @@ export const api = {
     });
     return req<WeatherResponse>(`/weather?${q}`);
   },
-  knowledge: (q?: string) => req<Knowledge[]>(`/knowledge${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+  knowledge: (q?: string) =>
+    req<Knowledge[]>(`/knowledge${q ? `?q=${encodeURIComponent(q)}` : ''}`),
   orders: (cat = 'all') => req<Order[]>(`/orders?cat=${cat}`),
   order: (id: string) => req<Order>(`/orders/${id}`),
   createOrder: (body: Partial<Order> & { prefix?: string }) =>
@@ -142,6 +159,7 @@ export const api = {
   adminLogin: (username: string, password: string) =>
     req<{ token: string; username: string }>('/admin/login', {
       method: 'POST',
+      signal: AbortSignal.timeout(15000),
       body: JSON.stringify({ username, password }),
     }),
   adminOrders: () => req<Order[]>('/admin/orders'),
@@ -157,5 +175,6 @@ export const api = {
   adminKnowledge: () => req<Knowledge[]>('/admin/knowledge'),
   addKnowledge: (body: Partial<Knowledge>) =>
     req<Knowledge>('/admin/knowledge', { method: 'POST', body: JSON.stringify(body) }),
-  delKnowledge: (id: string) => req<{ ok: boolean }>(`/admin/knowledge/${id}`, { method: 'DELETE' }),
+  delKnowledge: (id: string) =>
+    req<{ ok: boolean }>(`/admin/knowledge/${id}`, { method: 'DELETE' }),
 };

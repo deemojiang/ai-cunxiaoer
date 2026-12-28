@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>村小二 · 交互原型</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        color: #193538;
+        font:
+          14px system-ui,
+          'Microsoft YaHei',
+          sans-serif;
+        background: #f1f5f5;
+        display: grid;
+        grid-template-columns: 236px minmax(0, 1fr);
+        grid-template-rows: 64px minmax(0, 1fr);
+        height: 100dvh;
+      }
+      header {
+        grid-column: 1/-1;
+        display: flex;
+        align-items: center;
+        border-bottom: 1px solid #d9e3e2;
+        background: white;
+        padding: 0 22px;
+        gap: 30px;
+      }
+      header strong {
+        font-size: 18px;
+        min-width: 184px;
+      }
+      button,
+      input,
+      a {
+        font: inherit;
+        color: inherit;
+      }
+      button,
+      a {
+        cursor: pointer;
+        background: none;
+        border: 0;
+        text-decoration: none;
+        padding: 10px;
+      }
+      button:hover,
+      a:hover {
+        background: #f1f6f6;
+      }
+      header button {
+        height: 100%;
+        font-weight: 600;
+        border-bottom: 3px solid transparent;
+      }
+      header [aria-pressed='true'] {
+        color: #00776e;
+        border-color: currentColor;
+      }
+      header a {
+        margin-left: auto;
+        color: #006e65;
+      }
+      aside {
+        background: white;
+        border-right: 1px solid #d9e3e2;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        padding: 16px 12px 0;
+      }
+      input {
+        width: 100%;
+        padding: 10px;
+        border: 1px solid #d6e1df;
+        border-radius: 8px;
+      }
+      nav {
+        overflow: auto;
+        margin-top: 14px;
+        scrollbar-width: thin;
+      }
+      nav button {
+        display: block;
+        text-align: left;
+        width: 100%;
+        border-radius: 6px;
+      }
+      nav button[aria-current='true'] {
+        background: #e8f3f0;
+        color: #006e66;
+        font-weight: bold;
+      }
+      small {
+        color: #607476;
+        display: block;
+        padding: 10px;
+        font-size: 12px;
+      }
+      main {
+        min-width: 0;
+        display: grid;
+        grid-template-rows: 48px minmax(0, 1fr);
+        padding: 0 18px 16px;
+      }
+      section {
+        display: flex;
+        align-items: center;
+        gap: 18px;
+      }
+      section span {
+        color: #566c70;
+        font-size: 12px;
+      }
+      section button {
+        margin-left: auto;
+      }
+      iframe {
+        border: 1px solid #d6e1df;
+        border-radius: 10px;
+        background: white;
+        width: 100%;
+        height: 100%;
+        margin: auto;
+      }
+      iframe.phone {
+        max-width: 402px;
+        border-radius: 22px;
+        box-shadow: 0 8px 24px #12343110;
+      }
+      #menu {
+        display: none;
+      }
+      @media (max-width: 740px) {
+        body {
+          grid-template-columns: 1fr;
+          grid-template-rows: 54px minmax(0, 1fr);
+        }
+        header {
+          padding: 0 6px;
+          gap: 2px;
+        }
+        header strong,
+        section span {
+          display: none;
+        }
+        aside {
+          display: none;
+          position: fixed;
+          inset: 54px auto 0 0;
+          width: 230px;
+          box-shadow: 8px 0 20px #12343122;
+        }
+        aside.open {
+          display: flex;
+        }
+        main {
+          padding: 0 4px 6px;
+        }
+        #menu {
+          display: block;
+        }
+        section {
+          gap: 6px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>村小二 · 交互原型</strong><button id="menu">页面</button
+      ><button id="user">村民端</button><button id="admin">管理后台</button
+      ><a target="_blank" rel="noopener" id="pop">独立打开 ↗</a>
+    </header>
+    <aside>
+      <input id="filter" placeholder="搜索页面或服务" aria-label="搜索页面" />
+      <nav></nav>
+    </aside>
+    <main>
+      <section>
+        <b id="title"></b><span>与系统共用数据，请使用虚构信息</span
+        ><button id="reload">重新载入</button>
+      </section>
+      <iframe title="交互界面" allow="geolocation 'self'; microphone 'self'"></iframe>
+    </main>
+    <script>
+      const el = (q) => document.querySelector(q),
+        frame = el('iframe'),
+        nav = el('nav'),
+        filter = el('#filter');
+      const local = location.protocol === 'file:',
+        base = local ? 'http://127.0.0.1:3187' : location.origin;
+      let admin = false,
+        url = '/',
+        services = [];
+      const pages = [
+        ['办事首页', '/'],
+        ['全部服务', '/?more=1'],
+        ['便民工具', '/?tools=1'],
+        ['我的工单', '/my'],
+      ];
+      const managers = [
+        ['管理员登录', '/admin/login'],
+        ['办理概览', '/admin'],
+        ['工单中心', '/admin/orders'],
+        ['资源与名额', '/admin/resources'],
+        ['村务公开', '/admin/village'],
+        ['服务配置', '/admin/services'],
+        ['知识库', '/admin/knowledge'],
+      ];
+      function openPage(path) {
+        url = path;
+        el('aside').classList.remove('open');
+        frame.className = admin ? '' : 'phone';
+        frame.src = base + path;
+        draw();
+      }
+      function draw() {
+        el('#user').setAttribute('aria-pressed', !admin);
+        el('#admin').setAttribute('aria-pressed', admin);
+        const items = admin ? managers : [...pages, ...services];
+        el('#title').textContent = items.find((p) => p[1] === url)?.[0] || '工单详情';
+        el('#pop').href = base + url;
+        const y = nav.scrollTop;
+        nav.replaceChildren();
+        let count = 0;
+        for (const [label, path] of items) {
+          if (!label.includes(filter.value.trim())) continue;
+          if (!count || path === services[0]?.[1]) {
+            let h = document.createElement('small');
+            h.textContent = path.startsWith('/?service') ? '服务办理' : '界面列表';
+            nav.append(h);
+          }
+          const b = document.createElement('button');
+          b.textContent = label;
+          b.onclick = () => openPage(path);
+          b.setAttribute('aria-current', url === path);
+          nav.append(b);
+          count++;
+        }
+        if (!count) nav.textContent = '没有匹配页面';
+        nav.scrollTop = y;
+      }
+      filter.oninput = draw;
+      el('#menu').onclick = () => el('aside').classList.toggle('open');
+      el('#user').onclick = () => {
+        admin = false;
+        filter.value = '';
+        openPage('/');
+      };
+      el('#admin').onclick = () => {
+        admin = true;
+        filter.value = '';
+        openPage(localStorage.getItem('admin_token') ? '/admin' : '/admin/login');
+      };
+      el('#reload').onclick = () => {
+        openPage(url);
+        catalog();
+      };
+      async function catalog() {
+        try {
+          let r = await fetch('/api/catalog');
+          if (!r.ok) throw Error();
+          let { forms } = await r.json();
+          services = Object.entries(forms).map(([k, f]) => [
+            f.name,
+            '/?service=' + encodeURIComponent(k),
+          ]);
+          draw();
+        } catch {
+          el('section span').textContent = '服务目录加载失败，请重新载入';
+        }
+      }
+      if (local) {
+        el('main').innerHTML =
+          '<section>请先运行 system 下的「启动本地演示.cmd」</section><a href="' +
+          base +
+          '/prototype.html">进入交互原型 →</a>';
+        el('#pop').href = base + '/prototype.html';
+        location.replace('https://ai-cunxiaoer.onrender.com/prototype.html');
+      } else {
+        openPage('/');
+        catalog();
+        setInterval(() => {
+          try {
+            const l = frame.contentWindow.location;
+            if (l.origin !== base) return;
+            const path = l.pathname + l.search;
+            if (path === url) return;
+            admin = path.startsWith('/admin');
+            url = path;
+            frame.className = admin ? '' : 'phone';
+            draw();
+          } catch {}
+        }, 400);
+      }
+    </script>
+  </body>
+</html>

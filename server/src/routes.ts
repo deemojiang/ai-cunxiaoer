@@ -1,6 +1,6 @@
 import type { Express, Request, Response, NextFunction } from 'express';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { loadDb, saveDb, uuid, genOrderNo, now, type Db, type Order } from './db.js';
+import { overviewRows, loadDb, saveDb, uuid, genOrderNo, now, type Db, type Order } from './db.js';
 import { forms, isDay, localDay, validate, type Resource } from './catalog.js';
 const sessions = new Map<string, number>();
 const failures = new Map<string, number[]>();
@@ -219,6 +219,7 @@ export function register(app: Express) {
     const db = loadDb();
     res.json({
       forms: catalog(db),
+      addressEnabled: Boolean(process.env.BAIDU_MAP_AK?.trim()),
       resources: db.resources.filter(visible).map(({ owner, ...item }) => item),
       vision: !!process.env.AI_URL && !!process.env.AI_KEY && !!process.env.AI_MODEL,
     });
@@ -270,6 +271,38 @@ export function register(app: Express) {
     } else return fail(res, '当前状态不允许操作', 409);
     saveDb(db);
     res.json(o);
+  });
+  app.get('/api/admin/overview', (_, res) => {
+    const day = localDay(),
+      orders = overviewRows();
+    const counts = new Map<string, number>();
+    let wait = 0,
+      doing = 0,
+      ok = 0,
+      cancelled = 0,
+      amount = 0;
+    const devices = new Set<string>();
+    for (const o of orders) {
+      if (o.time.startsWith(day)) devices.add(o.userId);
+      counts.set(o.title, (counts.get(o.title) || 0) + 1);
+      if (o.cancelled) cancelled++;
+      else if (o.status === 'wait') wait++;
+      else if (o.status === 'doing') doing++;
+      else {
+        ok++;
+        if (o.service === 'buy') amount += o.amount || 0;
+      }
+    }
+    res.json({
+      today: devices.size,
+      wait,
+      doing,
+      ok,
+      cancelled,
+      amount,
+      total: orders.length,
+      counts: Array.from(counts),
+    });
   });
   app.get('/api/admin/metrics', (_, res) => {
     const rows = loadDb().orders.filter((o) => o.time.startsWith(localDay()));

@@ -1,23 +1,38 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, req, type Order } from '../../api/client';
-
+import { req } from '../../api/client';
+type Summary = {
+  today: number;
+  wait: number;
+  doing: number;
+  ok: number;
+  cancelled: number;
+  total: number;
+  amount: number;
+  counts: [string, number][];
+};
 export default function Dashboard() {
-  const [orders, setOrders] = useState<Order[]>([]);
-  const [today, setToday] = useState<number>();
-  useEffect(() => {
-    req<{ today: number }>('/admin/metrics')
-      .then((x) => setToday(x.today))
-      .catch(() => setToday(undefined));
-    api
-      .adminOrders()
-      .then(setOrders)
-      .catch(() => setOrders([]));
-  }, []);
-  const wait = orders.filter((o) => o.status === 'wait').length;
-  const doing = orders.filter((o) => o.status === 'doing').length;
-  const ok = orders.filter((o) => o.status === 'ok' && !o.cancelled).length;
-
+  const [data, set] = useState<Summary>();
+  const [error, warn] = useState('');
+  function refresh() {
+    warn('');
+    req<Summary>('/admin/overview', { signal: AbortSignal.timeout(12000) })
+      .then(set)
+      .catch(() => warn('概览暂时加载失败'));
+  }
+  useEffect(refresh, []);
+  if (!data)
+    return (
+      <div role="status" className="admin-card">
+        {error || '已登录，正在加载概览…'}
+        {error && (
+          <button className="btn" onClick={refresh}>
+            重新加载
+          </button>
+        )}
+      </div>
+    );
+  const { wait, doing, ok, today, cancelled, total, amount, counts } = data;
   return (
     <div>
       <h2 style={{ marginBottom: 16 }}>概览</h2>
@@ -38,23 +53,13 @@ export default function Dashboard() {
       <div className="admin-card">
         <h3>办理统计</h3>
         <p>
-          今日提交申请的设备 {today ?? '—'} 台 · 撤回或退回{' '}
-          {orders.filter((o) => o.cancelled).length} 件（计入申请总数）
+          今日提交申请的设备 {today ?? '—'} 台 · 撤回或退回 {cancelled} 件（计入申请总数）
         </p>
         <p>
-          办结率 {orders.length ? ((100 * ok) / orders.length).toFixed(1) + '%' : '暂无数据'} ·
-          已办商城订单金额{' '}
-          {orders
-            .filter((o) => o.service === 'buy' && o.status === 'ok' && !o.cancelled)
-            .reduce((a, b) => a + (b.amount || 0), 0)
-            .toFixed(2)}{' '}
-          元（非实收）
+          办结率 {total ? ((100 * ok) / total).toFixed(1) + '%' : '暂无数据'} · 已办商城订单金额{' '}
+          {amount.toFixed(2)} 元（非实收）
         </p>
-        <p>
-          {Array.from(new Set(orders.map((o) => o.title)))
-            .map((t) => t + ' ' + orders.filter((o) => o.title === t).length + ' 件')
-            .join(' · ')}
-        </p>
+        <p>{counts.map(([title, count]) => title + ' ' + count + ' 件').join(' · ')}</p>
       </div>
       <div className="admin-card">
         <h3>快捷入口</h3>

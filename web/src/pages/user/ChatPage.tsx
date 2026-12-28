@@ -1,3 +1,4 @@
+import { prompts } from './guidance';
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import {
@@ -99,6 +100,20 @@ export default function ChatPage() {
     : [];
   const current = draft?.editing || fields.find((k) => !draft?.values[k]);
   const choosing = form?.resource && !draft?.item;
+  const input = useRef<HTMLInputElement>(null);
+  const locator = useRef(0);
+  const [locating, locatingNow] = useState(false);
+  const [locationTip, locationHint] = useState('');
+  function stopLocator() {
+    locator.current++;
+    locatingNow(false);
+    locationHint('');
+  }
+  const question = current
+    ? current === '数量' && draft?.key === 'sell'
+      ? '准备上架多少份？请填写库存数量。'
+      : prompts[current] || '请补充' + current + '，方便工作人员办理。'
+    : '';
   const showStepper = step > 0;
   const allKeys = Object.keys(forms);
   const homeKeys = services
@@ -175,17 +190,35 @@ export default function ChatPage() {
       active = false;
       voice.current?.abort();
       window.speechSynthesis?.cancel();
+      locator.current++;
       run.current++;
     };
   }, []);
   const initial = useRef(false);
   useEffect(() => {
+    if (!initial.current && allKeys.length && params.has('service')) {
+      initial.current = true;
+      start(params.get('service')!);
+      return;
+    }
+    if (!initial.current && params.has('tools')) {
+      initial.current = true;
+      setDocOpen(true);
+      return;
+    }
+    if (!initial.current && params.has('more')) {
+      initial.current = true;
+      setShowAll(true);
+      return;
+    }
     if (!initial.current && allKeys.length && params.get('q')) {
       initial.current = true;
       sendText(params.get('q')!);
     }
   }, [catalog]);
   function goHome() {
+    stopLocator();
+    locator.current++;
     run.current++;
     voice.current?.abort();
     record(false);
@@ -201,11 +234,12 @@ export default function ChatPage() {
     setShowAll(false);
     remember('');
     search('');
-    if (params.has('q')) nav('/', { replace: true });
+    if (params.toString()) nav('/', { replace: true });
     load().catch((e) => info(e.message));
   }
   async function start(k: string, q = '') {
     if (busy) return;
+    run.current++;
     const f = forms[k];
     info('');
     setText('');
@@ -305,6 +339,34 @@ export default function ChatPage() {
       info('请选择给出的选项');
       return;
     }
+    if (current === '年龄' && Number(val) > 120) {
+      info('请填写 1 到 120 岁');
+      return;
+    }
+    if (current === '单价（元）' && (!/^\d{1,6}(\.\d{1,2})?$/.test(val) || Number(val) <= 0)) {
+      info('请输入大于零的单价，最多两位小数');
+      return;
+    }
+    if (
+      current === '希望办理日期' &&
+      (!/^\d{4}-\d{2}-\d{2}$/.test(val) ||
+        !Number.isFinite(Date.parse(val)) ||
+        !new Date(val).toISOString().startsWith(val) ||
+        val < new Date(Date.now() + 28800000).toISOString().slice(0, 10))
+    ) {
+      info('请选择今天或以后有效的日期');
+      return;
+    }
+    if (current === '数量' && draft.item && Number(val) > draft.item.capacity) {
+      info('余量只有 ' + draft.item.capacity + ' 份，请减少数量');
+      return;
+    }
+    if (current === '位置' && /^[\d.,，\s-]+$/.test(val)) {
+      info('请补充街道、门牌或地标，不能只填写坐标');
+      return;
+    }
+    stopLocator();
+    say(question);
     const values = { ...draft.values, [current]: val };
     if (values.反馈方式 === '匿名') delete values.联系电话;
     setText('');
@@ -353,6 +415,15 @@ export default function ChatPage() {
   async function sendText(raw: string) {
     const q = raw.trim();
     if (!q || busy) return;
+    if (draft && /^(取消办理|取消|不办了)$/.test(q)) {
+      goHome();
+      return;
+    }
+    if (draft && step === 2 && /^(确认办理|好的|确认|是|开始办理)$/.test(q)) {
+      stage(3);
+      setText('');
+      return;
+    }
     if (draft && step === 3 && !choosing) {
       answer(q);
       return;
@@ -420,7 +491,8 @@ export default function ChatPage() {
               w.windLabel +
               '\n' +
               w.tip +
-              '\n来源 Open-Meteo',
+              '\n来源 ' +
+              w.source,
           );
       } else if (result.type === 'knowledge')
         say(result.title + '\n' + result.body + '\n' + result.source);
@@ -464,6 +536,7 @@ export default function ChatPage() {
     }
   }
   function mic() {
+    stopLocator();
     if (recording) {
       voice.current?.stop();
       return;
@@ -513,18 +586,45 @@ export default function ChatPage() {
     }
   }
   function locate() {
-    const id = run.current;
-    if (!navigator.geolocation) {
-      info('无法定位，请填写地址');
-      return;
-    }
+    const seq = ++locator.current;
+    const fail = (message: string) => {
+      if (seq !== locator.current) return;
+      locatingNow(false);
+      locationHint(message);
+      input.current?.focus();
+    };
+    if (!catalog.addressEnabled) return fail('地址服务尚未配置，请直接输入街道或附近地标。');
+    if (!navigator.geolocation) return fail('当前浏览器不支持定位，请手动填写。');
+    locatingNow(true);
+    locationHint('正在定位，您也可以直接输入地址。');
     navigator.geolocation.getCurrentPosition(
-      (p) => {
-        if (id === run.current)
-          setText(p.coords.latitude.toFixed(5) + ',' + p.coords.longitude.toFixed(5));
+      async (p) => {
+        if (seq !== locator.current) return;
+        locationHint('正在查询街道地址…');
+        try {
+          const result = await req<{ address: string; street: boolean }>('/address', {
+            method: 'POST',
+            signal: AbortSignal.timeout(8000),
+            body: JSON.stringify({
+              lat: p.coords.latitude,
+              lon: p.coords.longitude,
+              consent: true,
+            }),
+          });
+          if (seq !== locator.current) return;
+          setText(result.address);
+          fail(
+            result.street
+              ? '已填入地址，请核对并补充门牌后发送。'
+              : '已定位到附近区域，请补充街道或地标。',
+          );
+        } catch {
+          fail('未能查询街道，请手动输入地址。');
+        }
       },
-      () => info('定位失败，请填写地址'),
-      { timeout: 6000 },
+      (e) =>
+        fail(e.code === 1 ? '定位权限未开启，请手动输入地址。' : '定位未成功，请手动输入或重试。'),
+      { timeout: 8000, maximumAge: 60000, enableHighAccuracy: true },
     );
   }
   const words = lines.filter((m) => m.user).at(-1)?.text || '';
@@ -761,6 +861,36 @@ export default function ChatPage() {
               </div>
             )}
             {!home && !draft && !busy && controls(['manual', 'village'])}
+            {draft && form && step >= 2 && step <= 4 && (
+              <div className="msg bot" aria-live="polite">
+                <div className="av" />
+                <div className="bubble">
+                  {step === 2 ? (
+                    <>
+                      <strong>办理前请准备</strong>
+                      <br />
+                      {form.resource ? '先选择资源，再填写' : '依次填写'}
+                      {fields.join('、')}。最后核对确认才会提交。
+                    </>
+                  ) : step === 4 ? (
+                    '信息已收齐，请逐项核对。点任意一项就能修改。'
+                  ) : choosing ? (
+                    '请先选一项可用资源。可以输入关键词筛选，余量为 0 的项目暂时不能选。'
+                  ) : (
+                    <>
+                      <strong>
+                        {form.name} · 第 {fields.indexOf(current!) + 1} / {fields.length} 项
+                      </strong>
+                      <br />
+                      {question}
+                      <button className="read" onClick={() => speak(question)}>
+                        朗读
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
             {draft && form && (
               <div className="pick">
                 {step === 2 && (
@@ -777,7 +907,13 @@ export default function ChatPage() {
                             {saved.some((t) => t.id === k.id) ? '已收藏' : '收藏'} · {k.title}
                           </button>
                         ))}
-                    <button className="primary" onClick={() => stage(3)}>
+                    <button
+                      className="primary"
+                      onClick={() => {
+                        setText('');
+                        stage(3);
+                      }}
+                    >
                       {draft.key === 'village'
                         ? '联系村干部'
                         : draft.key === 'policy'
@@ -834,7 +970,39 @@ export default function ChatPage() {
                         {v}
                       </button>
                     ))}
-                    {current === '位置' && <button onClick={locate}>获取定位，确认后发送</button>}
+                    {current === '位置' && (
+                      <>
+                        <button onClick={locate} disabled={locating}>
+                          {locating ? '正在定位…' : '获取街道地址'}
+                        </button>
+                        <button
+                          onClick={() => {
+                            stopLocator();
+                            input.current?.focus();
+                          }}
+                        >
+                          手动填写
+                        </button>
+                        <p role="status">
+                          {locationTip ||
+                            (catalog.addressEnabled
+                              ? '点击获取后，将使用百度地图解析本次位置。'
+                              : '自动定位暂不可用，请手动填写地址。')}
+                        </p>
+                      </>
+                    )}
+                    {current === '希望办理日期' && (
+                      <input
+                        type="date"
+                        aria-label="选择办理日期"
+                        min={new Date(Date.now() + 28800000).toISOString().slice(0, 10)}
+                        onChange={(e) => setText(e.target.value)}
+                      />
+                    )}
+                    {current === '套餐调整' && (
+                      <button onClick={() => answer('不调整')}>不调整</button>
+                    )}
+                    {current === '给卖家的留言' && <button onClick={() => answer('无')}>无</button>}
                     {current === '反馈方式' && <p>匿名时请勿在内容或图片中留下身份信息。</p>}
                   </>
                 )}
@@ -857,6 +1025,7 @@ export default function ChatPage() {
                         key={k}
                         onClick={() => {
                           stage(3);
+                          setText(form.choices[k] ? '' : draft.values[k] || '');
                           setDraft({ ...draft, editing: k });
                           info('');
                         }}
@@ -893,9 +1062,13 @@ export default function ChatPage() {
               <ChatIcon name="mic" />
             </button>
             <input
+              ref={input}
               aria-label="输入问题"
               value={text}
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => {
+                stopLocator();
+                setText(e.target.value);
+              }}
               onKeyDown={(e) => {
                 if (!e.nativeEvent.isComposing && e.key === 'Enter') sendText(text);
               }}
