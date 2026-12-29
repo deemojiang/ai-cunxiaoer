@@ -1,4 +1,17 @@
 export type Slots = Record<string,string>;
+
+export function cartIntent(q:string) {
+  if(!/手推车|小推车/.test(q))return '';
+  if(/借给|借出|我有|我能提供|我可以提供|我来帮/.test(q))return 'assist';
+  return /借|需要|求助|求一|想用|要用/.test(q) ? 'help' : '';
+}
+export function cartRequest(q:string):Slots {
+  const values:Slots={互助类型:'邻里求助',公开标题:'借用手推车'};
+  const time=q.match(/(?:今天|明天|后天|周[一二三四五六日天]|星期[一二三四五六日天]|周末|今晚|明早)(?:上午|下午|晚上|早上|中午)?(?:[一二三四五六七八九十两\d]{1,2}点半?)?|(?:上午|下午|晚上|早上|中午)(?:[一二三四五六七八九十两\d]{1,2}点半?)?|[一二三四五六七八九十两\d]{1,2}点半?/)?.[0];
+  const duration=q.match(/(?:半|[一二三四五六七八九十两\d]{1,2}个?)(?:小时|天|日)/)?.[0];
+  if(time||duration) values.公开说明=(time||'')+'想借用手推车'+(duration||'');
+  return values;
+}
 export const directory = /有哪些|有哪几|都有谁|有哪些人|哪几位|找谁|名单|谁负责|谁管|谁分管|有什么岗位|有谁/;
 export const asking = /[?？]|怎么|咋办|如何|能否|可不可以|能不能|为什么|为啥|哪些|什么|多少|多久|多长时间|几天能|哪位|哪儿|哪里|谁|几时|何时|吗[。！]?$/;
 export const timing = /多久|几天|啥时候|什么时候|何时|多长时间|多就能|何时能/;

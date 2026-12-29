@@ -50,7 +50,7 @@ export const resourceQuestions: Record<string, string> = {
   meal: '您想订哪一天、哪一餐？',
   hall: '您想订哪一天的礼堂？请选择午场或晚场。',
   buy: '您想买哪件商品？',
-  assist: '您想回应哪条邻里求助？',
+  assist: '您想借用物品，还是帮邻居解决需求？',
   event: '您想报名参加哪场活动？',
   volunteer: '您想参加哪次志愿服务？',
   sport: '您想预约哪个场地和时段？',
@@ -59,6 +59,11 @@ export const resourceQuestions: Record<string, string> = {
   redeem: '您想用积分换哪件物品？',
 };
 export function askField(field: string, key: string, answers: Record<string, string>) {
+  if(key==='help' && answers.公开标题==='借用手推车'){
+    if(field==='公开说明')return '什么时候需要手推车，预计借多久？时间会公开给邻居。';
+    if(field==='联系电话')return '邻居愿意借车时，方便用哪个电话联系您？号码不公开。';
+  }
+  if(key==='assist' && field==='留言')return '您能提供什么帮助，什么时候方便？';
   if (field === '补充说明') {
     if (key === 'problem') return '您想反映的具体是什么问题？比如小区停车难、公共照明不足。';
     if (key === 'repair') return '需要维修的是什么设施？比如长椅、护栏或公告栏。';

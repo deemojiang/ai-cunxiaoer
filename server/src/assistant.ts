@@ -105,7 +105,7 @@ export function assistant(app: Express) {
       }
       res.json({ sources, reply });
     } catch {
-      res.status(502).json({ error: '模型暂不可用，请转人工' });
+      res.status(502).json({ error: '模型暂不可用，请稍后重试' });
     }
   });
 }

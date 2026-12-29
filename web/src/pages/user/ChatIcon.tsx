@@ -159,7 +159,6 @@ export function ChatIcon({ name }: { name: string }) {
         pictures[
           (
             {
-              manual: 'problem',
               idea: 'policy',
               buy: 'sell',
               assist: 'help',

@@ -88,7 +88,6 @@ export const forms: Record<string, Form> = {
     { 宴席类型: ['喜宴', '白事', '其他'] },
     true,
   ),
-  manual: form('转人工', 'RG', ['留言', contact]),
   idea: form('建议表扬', 'JY', ['类型', '内容'], {
     类型: ['金点子', '活动建议', '好人好事', '游客投诉'],
   }),

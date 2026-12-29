@@ -1,5 +1,5 @@
 import { askField, resourceQuestions } from './guidance';
-import { asking, directory, routeIssue, details, type Slots } from '../../engine/dialogue';
+import { asking, directory, routeIssue, details, cartIntent, cartRequest, type Slots } from '../../engine/dialogue';
 import { clarify, correction, refinements, revise, supplement, timing, syncPlace } from '../../engine/dialogue';
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
@@ -24,7 +24,6 @@ const questions = [
   ['老年食堂怎么订餐？', '想卖自家的农产品，怎么办？', '附近有招工的吗？'],
 ];
 const keywords: Record<string, RegExp> = {
-  manual: /人工|转接|找干部/,
   idea: /表扬|建议征集|投诉|金点子/,
   redeem: /积分|兑换/,
   volunteer: /志愿/,
@@ -39,7 +38,7 @@ const keywords: Record<string, RegExp> = {
   meal: /订餐|午饭|晚饭/,
   help: /搬家具|帮我搬|寻求帮助|创业求助|发布闲置/,
   policy: /政策|补贴/,
-  village: /村情|村委|村规|村支书|村干部|村里有什么/,
+  village: /村情|村委|村规|村支书|村干部|找干部|村里有什么/,
   problem: /反映问题|上报问题|安全隐患|漏电|道路破损/,
   repair: /设施报修/,
   job: /找活干|招聘/,
@@ -273,9 +272,13 @@ export default function ChatPage() {
     remember(k);
     say(q || f.name, true);
     stopLocator();
-    const pending=k==='repair'?refinements(values):[];
-    setDraft({ key: k, values, pending, requestId: crypto.randomUUID() });
-    if(Object.keys(values).length) say('已记下：'+Object.entries(values).map(([k,v])=>k+'：'+v).join('；'));
+    const described=k==='repair' && values.设施 && values.位置 && values.故障描述;
+    const pending=k==='repair' && !described?refinements(values):[];
+    const carts=k==='assist' && cartIntent(q)==='assist'
+      ? resources.filter(r=>r.key==='assist' && r.title==='借用手推车' && r.capacity>0) : [];
+    const item=carts.length===1?carts[0]:undefined;
+    setDraft({ key: k, item, values:item?{留言:'我可以借出手推车'}:values, pending, requestId: crypto.randomUUID() });
+    if(Object.keys(values).length && !described && k!=='help') say('已记下：'+Object.entries(values).map(([k,v])=>k+'：'+v).join('；'));
     const complete = !pending.length && values.反馈方式==='匿名' && f.fields.every(field=>values[field] && values[field]!=='其他');
     stage(complete ? 4 : ['health', 'village', 'policy'].includes(k) ? 2 : 3);
     if (k === 'landlord') {
@@ -326,7 +329,7 @@ export default function ChatPage() {
           (a, b) =>
             Number(b.tags.some((t) => q.includes(t))) - Number(a.tags.some((t) => q.includes(t))),
         );
-      say(list.map((x) => x.title + '\n' + x.content).join('\n\n') || '暂无匹配资料，可转人工。');
+      say(list.map((x) => x.title + '\n' + x.content).join('\n\n') || '暂无匹配资料。');
     } else if (k === 'redeem') {
       const id = run.current;
       try {
@@ -458,6 +461,15 @@ export default function ChatPage() {
       say(q,true);say(msg);setText('');info('');
     };
     const contactStep=current==='联系电话'||current==='反馈方式';
+    if(/^(?:请|帮我|我要|我想)?(?:转接?|找)?人工(?:客服|服务)?[。！？?]?$/.test(q)){
+      say(q,true);say('这里没有在线人工客服。');setText('');info('');return;
+    }
+    const cart=cartIntent(q);
+    if(cart && !status && !correction.test(q)){
+      if(draft && service!==cart && !savedTask && !choosing){saveTask({draft,photo,step});setPhoto('');}
+      if(cart==='help')return start('help',q,cartRequest(q));
+      return start('assist',q);
+    }
     if(savedTask && /^(继续报修|继续之前的办理|恢复报修)$/.test(q))return resumeTask();
     if(draft && step===3 && !status && contactStep){
       if(/^(跳过|暂不提供|先不填|不填|略过|暂不补充)[。！]?$/.test(q)){
@@ -517,9 +529,6 @@ export default function ChatPage() {
       if(id!==run.current)return;
     }
     const detected=explicit||(['problem','repair'].includes(ai.intent||'')?ai.intent:'');
-    if(service==='manual' && detected && forms[detected] && /反馈问题|反映问题|我要报修|设施报修/.test(q) && !asking.test(q) && !status){
-      return start(detected,q,details(q,detected,forms[detected].choices));
-    }
     if(draft && issue && current==='联系电话' && /不想留|不留电话|不用回访|不留手机/.test(q) && !asking.test(q) && !status){
       respond('已改为匿名反馈，请核对内容。');
       advance({...draft.values,反馈方式:'匿名'});return;
@@ -529,6 +538,8 @@ export default function ChatPage() {
         const statement=q.split(/[，,。]|怎么|如何|咋办|能不能|可以吗/).map(s=>s.trim()).filter(s=>s&&!asking.test(s)&&!/(?:报修|办理)$/.test(s)).join('，');
         const values=details(statement,detected,forms[detected].choices);
         delete values.反馈方式;
+        if(/怎么|如何|咋|能不能|可以|帮我/.test(q) && (values.故障描述||values.情况说明))
+          return start(detected,q,values);
         setOffer({key:detected,values});
       }
       return respond(detected==='repair'?'请说明设施、位置和故障。可以匿名报修，选择实名才需要回访电话。':'可以直接说“反馈问题”，再告诉我发生了什么、在哪里。选择匿名反馈就不用留电话。');
@@ -708,7 +719,7 @@ export default function ChatPage() {
           r.sources.length
             ? '村务资料参考（请核对适用性）\n' +
                 r.sources.map((x) => x.title + ' · ' + x.content).join('\n')
-            : '暂时没有准确答案。可以换个说法，或转人工留言。',
+            : '暂时没有准确答案，可以换个说法。',
         );
         setTip(q);
       } else say(result.text);
@@ -857,7 +868,7 @@ export default function ChatPage() {
         ))}
     </div>
   );
-  const paused = busy || (step >= 4 && !!draft) || (step === 3 && !!choosing);
+  const paused = busy || (step >= 4 && !!draft) || (step === 3 && !!choosing && draft?.key!=='assist');
 
   return (
     <div className="app-shell village-shell">
@@ -1132,6 +1143,7 @@ export default function ChatPage() {
                 )}
                 {step === 3 && choosing && (
                   <>
+                    {draft.key==='assist' && forms.help && <button className="opt" onClick={()=>start('help','借用手推车',cartRequest('借用手推车'))}>借用手推车</button>}
                     {draft.key === 'job' && (
                       <p>输入擅长的技能筛选岗位，登记后由村委按授权范围对接。</p>
                     )}
@@ -1148,14 +1160,14 @@ export default function ChatPage() {
                         disabled={!r.capacity}
                         onClick={() => {
                           say(resourceQuestion);
-                          say(r.date + ' ' + r.title, true);
-                          setDraft({ ...draft, item: r });
+                          say(draft.key==='assist' && r.title==='借用手推车'?'我可以借出手推车':r.date + ' ' + r.title, true);
+                          setDraft({ ...draft, item: r, values:draft.key==='assist' && r.title==='借用手推车'?{留言:'我可以借出手推车'}:draft.values });
                           search('');
                         }}
                       >
                         <b>
                           {score(r) > 0 && '匹配 · '}
-                          {r.date} {r.title} · 余 {r.capacity}
+                          {r.date} {draft.key==='assist' && r.title==='借用手推车'?'我可以借出手推车':r.title} · 余 {r.capacity}
                         </b>
                         <span>
                           {r.description} {r.price > 0 && '每份 ' + r.price + ' 元'}{' '}
@@ -1169,6 +1181,7 @@ export default function ChatPage() {
                   <>
                     {current==='联系对象' && cadres.map(c=><button disabled={busy} key={c.name+c.role} onClick={()=>answer(c.name)}>{c.name} · {c.role}</button>)}
                     {refining && <button onClick={()=>answer('跳过')}>暂不补充</button>}
+                    {current==='公开说明' && draft.values.公开标题==='借用手推车' && <button onClick={()=>answer('借用时间可协商')}>时间可协商</button>}
                     {current === '位置' && !refining && (
                       <>
                         <button onClick={locate} disabled={locating}>
