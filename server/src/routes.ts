@@ -70,9 +70,6 @@ function create(req: Request, res: Response) {
     (!valid(photo, 750000) || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(photo))
   )
     return fail(res, '图片格式或大小错误');
-  if (fields.反馈方式 === '实名' && !/^1\d{10}$/.test(answers.联系电话 || ''))
-    return fail(res, '请填写手机号');
-  if (fields.反馈方式 === '实名') fields.联系电话 = String(answers.联系电话);
   const publicListing =
     key === 'sell'
       ? [fields.商品名称, fields.规格]

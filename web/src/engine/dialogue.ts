@@ -49,7 +49,7 @@ export function details(q:string,key:string,choices:Record<string,string[]>,ai:S
   else if(key==='repair' && /摄像头/.test(q)) result.设施='监控';
   const location=place(q);
   if(location && !result.位置) result.位置=location;
-  if(key==='problem' && feedbackMode(q)) result.反馈方式=feedbackMode(q);
+  if(choices.反馈方式 && feedbackMode(q)) result.反馈方式=feedbackMode(q);
   const description=key==='repair'?'故障描述':'情况说明';
   if(!result[description] && (fault.test(q) || /有坑|大坑|堆积|太吵|乱倒|没人清|开裂|堵了|没人扫|乱堆|吵得|吵到|满地|到处是|堆满|坑坑洼洼|漏电|乱搭乱建/.test(q)) && q.length<=240 && !/\d{7}/.test(q))
     result[description]=q;

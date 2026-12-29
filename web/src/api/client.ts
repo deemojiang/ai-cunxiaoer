@@ -20,11 +20,19 @@ export async function req<T>(url: string, init?: RequestInit): Promise<T> {
   }
   headers['X-Resident'] = device;
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`${BASE}${url}`, {
-    signal: AbortSignal.timeout(20000),
-    ...init,
-    headers,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${url}`, {
+      signal: AbortSignal.timeout(20000),
+      ...init,
+      headers,
+    });
+  } catch (e) {
+    if (init?.signal?.aborted) throw e;
+    if (url === '/orders' && init?.method === 'POST')
+      throw new Error('暂未收到提交结果，已保留本页内容。请检查网络后再次确认提交。');
+    throw new Error('暂时无法连接服务，请检查网络后重试。');
+  }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
     const message = (err.error || '请求失败') as string;

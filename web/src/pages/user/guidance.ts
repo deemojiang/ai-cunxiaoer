@@ -74,6 +74,7 @@ export function askField(field: string, key: string, answers: Record<string, str
         '出了什么故障？' +
         (facility === '路灯' ? '比如灯不亮、一直闪，或者灯杆歪了。' : '请简单说说现场情况。')
       );
+    if (field === '反馈方式') return '您想匿名报修还是实名报修？匿名无需留电话，实名方便维修人员回访。';
     if (field === '联系电话') return '维修人员怎么联系您？请留下手机号或带区号的座机。';
   }
   if (key === 'sell' && field === '数量') return '准备上架多少份？请填写库存数量。';

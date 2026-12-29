@@ -46,8 +46,8 @@ export const forms: Record<string, Form> = {
   repair: form(
     '设施报修',
     'BX',
-    ['设施', '位置', '故障描述', contact],
-    { 设施: ['路灯', '健身器材', '监控', '垃圾桶', '水管', '其他'] },
+    ['设施', '位置', '故障描述', '反馈方式'],
+    { 设施: ['路灯', '健身器材', '监控', '垃圾桶', '水管', '其他'], 反馈方式: ['匿名','实名'] },
     false,
     '维修岗',
   ),
@@ -184,6 +184,7 @@ export function validate(form: Form, raw: Record<string, unknown>) {
   const required = form.fields.flatMap(k =>
     form.choices[k]?.includes('其他') && raw?.[k] === '其他' ? [k, '补充说明'] : [k],
   );
+  if (required.includes('反馈方式') && raw?.反馈方式 === '实名') required.push(contact);
   for (const k of required) {
     const v = typeof raw?.[k] === 'string' ? (raw[k] as string).trim() : '';
     if (!v || v.length > 240 || (form.choices[k] && !form.choices[k].includes(v)))

@@ -71,6 +71,9 @@ function speak(t: string) {
 export default function ChatPage() {
   const [aiOn,enableAI]=useState(false);
   const [offer,setOffer]=useState<{key:string;values:Slots}>();
+  const [savedTask,saveTask]=useState<{draft:Draft;photo:string;step:number}>();
+  const [loadFailed,setLoadFailed]=useState(false);
+  const loadVersion=useRef(0);
   const [cadres,setCadres]=useState<Awaited<ReturnType<typeof api.village>>['cadres']>([]);
   const nav = useNavigate(),
     [params] = useSearchParams();
@@ -166,18 +169,23 @@ export default function ChatPage() {
     return () => clearInterval(timer);
   }, [alarm]);
   async function load() {
-    const [cat, ss, know] = await Promise.all([
-      req<Catalog>('/catalog'),
-      api.services(),
-      api.knowledge(),
-    ]);
-    setCatalog(cat);
-    setServices(ss);
-    setDocs(know);
+    const version=++loadVersion.current;
+    setLoadFailed(false);
+    try {
+      const [cat, ss, know] = await Promise.all([
+        req<Catalog>('/catalog'), api.services(), api.knowledge(),
+      ]);
+      if(version!==loadVersion.current)return;
+      setCatalog(cat);
+      setServices(ss);
+      setDocs(know);
+    } catch {
+      if(version===loadVersion.current)setLoadFailed(true);
+    }
   }
   useEffect(() => {
     let active = true;
-    load().catch((e) => info('服务加载失败，刷新重试。' + e.message));
+    void load();
     api
       .orders()
       .then((list) => {
@@ -246,10 +254,11 @@ export default function ChatPage() {
     remember('');
     search('');
     if (params.toString()) nav('/', { replace: true });
-    load().catch((e) => info(e.message));
+    void load();
   }
   async function start(k: string, q = '', values:Slots={}) {
     if (busy) return;
+    loadVersion.current++;
     setOffer(undefined);
     run.current++;
     const f = forms[k];
@@ -264,9 +273,10 @@ export default function ChatPage() {
     remember(k);
     say(q || f.name, true);
     stopLocator();
-    setDraft({ key: k, values, pending:k==='repair'?refinements(values):[], requestId: crypto.randomUUID() });
+    const pending=k==='repair'?refinements(values):[];
+    setDraft({ key: k, values, pending, requestId: crypto.randomUUID() });
     if(Object.keys(values).length) say('已记下：'+Object.entries(values).map(([k,v])=>k+'：'+v).join('；'));
-    const complete = k==='problem' && values.反馈方式==='匿名' && values.问题类型!=='其他' && f.fields.every(field=>values[field]);
+    const complete = !pending.length && values.反馈方式==='匿名' && f.fields.every(field=>values[field] && values[field]!=='其他');
     stage(complete ? 4 : ['health', 'village', 'policy'].includes(k) ? 2 : 3);
     if (k === 'landlord') {
       say(
@@ -417,7 +427,7 @@ export default function ChatPage() {
     } catch (e) {
       if (id === run.current) {
         stage(4);
-        info(String(e));
+        info(e instanceof Error ? e.message : '提交失败，请重试。');
       }
     } finally {
       if (id === run.current) setBusy(false);
@@ -447,6 +457,39 @@ export default function ChatPage() {
       if(step===3 && question) say(question);
       say(q,true);say(msg);setText('');info('');
     };
+    const contactStep=current==='联系电话'||current==='反馈方式';
+    if(savedTask && /^(继续报修|继续之前的办理|恢复报修)$/.test(q))return resumeTask();
+    if(draft && step===3 && !status && contactStep){
+      if(/^(跳过|暂不提供|先不填|不填|略过|暂不补充)[。！]?$/.test(q)){
+        if(issue){
+          respond('可以选择匿名，无需填写电话。');
+          setDraft({...draft,editing:'反馈方式'});
+        }else respond('可以先问其他问题。这项业务提交前需要联系电话。');
+        return;
+      }
+      const number=q.replace(/^(?:我的)?(?:手机号码?|联系电话|电话号码|电话|手机|号码)(?:是|为|：|:)?\s*/,'').replace(/\s/g,'');
+      if(/^(1\d{10}|0\d{2,3}-?\d{7,8})$/.test(number)){
+        if(current==='联系电话')return answer(number);
+        respond('已按实名登记回访电话，提交前可以改为匿名。');
+        advance({...draft.values,反馈方式:'实名',联系电话:number});return;
+      }
+      if(issue && /^(?:我想|我要|改成|换成|选择|改为)?匿名(?:报修|反馈)?[。！]?$/.test(q)){
+        respond('已选择匿名，不需要联系电话。');
+        advance({...draft.values,反馈方式:'匿名'});return;
+      }
+      if(issue && /^(?:补充说明|补充一下|补充|还有一点)[：:，,]?./.test(q) && !asking.test(q)){
+        const field=service==='repair'?'故障描述':'情况说明';
+        const extra=q.replace(/^(?:补充说明|补充一下|补充|还有一点)[：:，,]?/,'');
+        if(/\d{7}/.test(extra))return respond('为避免公开联系方式，请把电话和情况说明分开发送。');
+        const description=draft.values[field]+'，'+extra;
+        if(description.length>240)return respond('说明超过 240 字，请精简后再补充。');
+        respond('已补充到'+field+'。');
+        setDraft({...draft,values:{...draft.values,[field]:description}});return;
+      }
+      if(/^[\d -]+$/.test(q)){
+        return respond(issue?'号码似乎不完整。可以重新发号码，或选择匿名。':'号码似乎不完整，可以重新发送，也可以先问其他问题。');
+      }
+    }
     if(!status && timing.test(q) && /审核|上架|审完|通过|受理|处理|修好|维修|办完|办好/.test(q)) {
       const last=lines.filter(l=>l.id).at(-1);
       return respond((last?'上次查询结果：'+last.text+'\n':'')+'暂时没有准确的完成时间。可以在「我的工单」查看最新进度，查询无需留下电话。');
@@ -478,18 +521,28 @@ export default function ChatPage() {
       return start(detected,q,details(q,detected,forms[detected].choices));
     }
     if(draft && issue && current==='联系电话' && /不想留|不留电话|不用回访|不留手机/.test(q) && !asking.test(q) && !status){
-      if(service==='repair')return respond('维修人员需要电话确认上门位置。如果不想留电话，可以说“反馈问题”，选择匿名反馈。');
       respond('已改为匿名反馈，请核对内容。');
       advance({...draft.values,反馈方式:'匿名'});return;
     }
     if(!status && (asking.test(q)||ai.intent==='question') && (detected||/反馈问题|反映问题|报修/.test(q)) && (!draft||service==='village'||issue)){
       if(!draft && detected && forms[detected]){
-        const statement=q.split(/[，,。]|怎么|如何|咋办|能不能|可以吗/).filter(s=>!asking.test(s)&&!/(?:报修|办理)$/.test(s)).join('，');
+        const statement=q.split(/[，,。]|怎么|如何|咋办|能不能|可以吗/).map(s=>s.trim()).filter(s=>s&&!asking.test(s)&&!/(?:报修|办理)$/.test(s)).join('，');
         const values=details(statement,detected,forms[detected].choices);
         delete values.反馈方式;
         setOffer({key:detected,values});
       }
-      return respond(detected==='repair'?'报修时请说清设施、位置和故障，提交前需留电话方便维修人员联系。想办理可以直接说“我要报修”。':'可以直接说“反馈问题”，再告诉我发生了什么、在哪里。选择匿名反馈就不用留电话。');
+      return respond(detected==='repair'?'请说明设施、位置和故障。可以匿名报修，选择实名才需要回访电话。':'可以直接说“反馈问题”，再告诉我发生了什么、在哪里。选择匿名反馈就不用留电话。');
+    }
+    if(draft && contactStep && step===3 && !status && !/匿名|实名|电话|手机|跳过/.test(q)){
+      const next=explicit || Object.keys(keywords).find(k=>keywords[k].test(q)) || recognizeIntent(q);
+      if(next && next!==service && forms[next]){
+        if(!savedTask){
+          saveTask({draft,photo,step});
+          setPhoto('');
+          return start(next,q,['problem','repair'].includes(next)?details(q,next,forms[next].choices):{});
+        }
+        return respond('已保留一项未完成的办理，请先继续或取消该事项。');
+      }
     }
     if(!status && detected && detected!==service && forms[detected] &&
       (!draft || service==='village' || (issue && /反馈问题|反映问题|设施报修|我要报修/.test(q))) &&
@@ -527,13 +580,18 @@ export default function ChatPage() {
     if(service==='village' && step===2 && cadres.some(c=>q.includes(c.name))){
       say(q,true);setText('');setDraft({...draft!,values:{联系对象:cadres.find(c=>q.includes(c.name))!.name}});stage(3);return;
     }
+    if(draft && (status || /天气|气温|下雨|几号|星期几|几点了|节气|今天.*日期|快递|公交|班车/.test(q))){
+      if(step===3 && question)say(question);
+      return query(q,status);
+    }
     if(draft && step===3 && !choosing && current && !status){
       if(asking.test(q)||ai.intent==='question'||directory.test(q)){
-        if(service==='problem' && current==='联系电话' && /匿名|不留|电话|手机/.test(q)){
+        if(issue && current==='联系电话' && /匿名|不留|电话|手机/.test(q)){
           respond('匿名反馈无需电话。请选择反馈方式，选匿名后请检查描述里没有个人信息。');
           setDraft({...draft,editing:'反馈方式'});return;
         }
-        if(/电话|手机|匿名|联系我/.test(q))return respond(service==='problem'?'选择匿名反馈就不用留电话。如已选实名，可在核对时修改。':'电话用于工作人员回访。只想咨询可以取消办理，不用留电话。');
+        if(/电话|手机|匿名|联系我/.test(q))return respond(issue?'选择匿名就不用留电话。如已选实名，可在核对时修改。':'电话用于工作人员回访。只想咨询可以取消办理，不用留电话。');
+        if(contactStep)return query(q,false);
         const options=form?.choices[current];
         return respond(options?'可选：'+options.join('、')+'。':current==='位置'?'可以直接写附近的地标，也可以使用定位。':'这条我先当作咨询，暂时没有足够资料确认。您可以继续填写，或取消办理后换个问题。');
       }
@@ -543,7 +601,7 @@ export default function ChatPage() {
           advance({...draft.values,联系电话:q});return;
         }
         const found=details(q,draft.key,form.choices,ai.intent===service?ai.values:{});
-        if(service==='problem' && found.反馈方式==='匿名' && current==='联系电话'){
+        if(found.反馈方式==='匿名' && current==='联系电话'){
           respond('已改为匿名反馈，请核对内容。');
           advance({...draft.values,反馈方式:'匿名'});return;
         }
@@ -562,6 +620,7 @@ export default function ChatPage() {
           return;
         }
       }
+      if(contactStep && !form?.choices[current]?.includes(q))return query(q,false);
       answer(q);
       return;
     }
@@ -584,8 +643,18 @@ export default function ChatPage() {
       start(k, q);
       return;
     }
-    say(q, true);
     stage(0);
+    return query(q,status);
+  }
+  function resumeTask(){
+    if(!savedTask||busy)return;
+    run.current++;stopLocator();setText('');info('');setOffer(undefined);
+    setDraft(savedTask.draft);setPhoto(savedTask.photo);stage(savedTask.step);
+    remember(savedTask.draft.key);say('继续办理'+forms[savedTask.draft.key].name,true);
+    saveTask(draft ? {draft,photo,step} : undefined);
+  }
+  async function query(q:string,status:boolean){
+    setText('');info('');say(q,true);
     const id = run.current;
     setBusy(true);
     try {
@@ -644,7 +713,7 @@ export default function ChatPage() {
         setTip(q);
       } else say(result.text);
     } catch (e) {
-      if (id === run.current) say('查询失败，请稍后重试。' + String(e));
+      if (id === run.current) say(draft?'暂时无法查询，已保留当前办理内容。请稍后重试。':'暂时无法查询，请稍后重试。');
     } finally {
       if (id === run.current) setBusy(false);
     }
@@ -921,6 +990,7 @@ export default function ChatPage() {
                     )}
                   </div>
                 </section>
+                {loadFailed && <p className="warning">服务列表暂时无法更新。<button onClick={load}>重新加载</button></p>}
                 {error && <p className="warning">{error}</p>}
                 <section className="prompts">
                   <div className="section-head">
@@ -1191,6 +1261,7 @@ export default function ChatPage() {
           </div>
           {recording && <p className="warning">正在聆听，轻触话筒结束并核对文字</p>}
           {catalog.vision && <label style={{fontSize:12,textAlign:'center'}}><input type="checkbox" checked={aiOn} disabled={busy} onChange={e=>enableAI(e.target.checked && window.confirm('本页开启后，咨询、报修和反馈文本将发送给配置的第三方 AI 识别。请勿输入隐私信息。是否开启？'))}/> AI 识别办事信息</label>}
+          {savedTask && <div className="options"><button disabled={busy} className="opt" onClick={resumeTask}>继续办理{forms[savedTask.draft.key]?.name}</button><button className="opt" onClick={()=>saveTask(undefined)}>放弃{forms[savedTask.draft.key]?.name}</button></div>}
           <div className="inputbar">
             <button
               className={'mic ' + (recording ? 'rec' : '')}
@@ -1215,7 +1286,7 @@ export default function ChatPage() {
                 paused
                   ? '请在上方选择'
                   : step === 3 && current
-                    ? '请输入' + current
+                    ? current==='联系电话'||current==='反馈方式'?'可输入电话或其他问题':'请输入' + current
                     : '有事问村小二…'
               }
               disabled={paused}
