@@ -157,6 +157,11 @@ function create(req: Request, res: Response) {
   saveDb(db);
   res.status(201).json(order);
 }
+export function validAdminPassword(value: string) {
+  const types = [/[0-9]/, /[A-Z]/, /[a-z]/, /[\p{P}\p{S}]/u];
+  return Array.from(value).length >= 8 && types.filter((type) => type.test(value)).length >= 2;
+}
+
 export function register(app: Express) {
   app.use('/api', (req, res, next) => {
     const id = req.get('X-Resident');
@@ -172,7 +177,7 @@ export function register(app: Express) {
   });
   app.post('/api/admin/login', (req, res) => {
     const password = process.env.ADMIN_PASSWORD;
-    if (!password || password.length < 12) return fail(res, '管理员未配置，请联系部署负责人', 503);
+    if (!password || !validAdminPassword(password)) return fail(res, '管理员未配置，请联系部署负责人', 503);
     const ip = req.ip || 'unknown',
       stamp = Date.now();
     const recent = (failures.get(ip) || []).filter((t) => t > stamp - 60000);
