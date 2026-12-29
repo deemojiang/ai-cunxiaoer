@@ -1,4 +1,5 @@
 import { askField, resourceQuestions } from './guidance';
+import { asking, directory, routeIssue, details, type Slots } from '../../engine/dialogue';
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import {
@@ -66,6 +67,8 @@ function speak(t: string) {
   speechSynthesis.speak(u);
 }
 export default function ChatPage() {
+  const [aiOn,enableAI]=useState(false);
+  const [cadres,setCadres]=useState<Awaited<ReturnType<typeof api.village>>['cadres']>([]);
   const nav = useNavigate(),
     [params] = useSearchParams();
   const [catalog, setCatalog] = useState<Catalog>({ forms: {}, resources: [], vision: false }),
@@ -240,7 +243,7 @@ export default function ChatPage() {
     if (params.toString()) nav('/', { replace: true });
     load().catch((e) => info(e.message));
   }
-  async function start(k: string, q = '') {
+  async function start(k: string, q = '', values:Slots={}) {
     if (busy) return;
     run.current++;
     const f = forms[k];
@@ -254,7 +257,9 @@ export default function ChatPage() {
     }
     remember(k);
     say(q || f.name, true);
-    setDraft({ key: k, values: {}, requestId: crypto.randomUUID() });
+    stopLocator();
+    setDraft({ key: k, values, requestId: crypto.randomUUID() });
+    if(Object.keys(values).length) say('已记下：'+Object.entries(values).map(([k,v])=>k+'：'+v).join('；'));
     stage(['health', 'village', 'policy'].includes(k) ? 2 : 3);
     if (k === 'landlord') {
       say(
@@ -273,6 +278,11 @@ export default function ChatPage() {
       try {
         const v = await api.village();
         if (run.current !== id) return;
+        setCadres(v.cadres);
+        if (/干部|联系|支书|找谁|名单/.test(q)) {
+          say(['可以联系以下村干部：',...v.cadres.map(c=>c.name+' · '+c.role+' '+c.phone),'村委电话：'+v.hotline,'如需反映问题，也可以直接描述发生了什么。'].join('\n'));
+          return;
+        }
         say(
           [
             v.name + ' · ' + v.region,
@@ -410,7 +420,65 @@ export default function ChatPage() {
       setText('');
       return;
     }
-    if (draft && step === 3 && !choosing) {
+    const service=draft?.key;
+    const issue=service==='problem'||service==='repair';
+    const explicit=routeIssue(q);
+    const status = isOrderStatusQuery(q);
+    const respond=(msg:string)=>{
+      if(step===3 && question) say(question);
+      say(q,true);say(msg);setText('');info('');
+    };
+    let ai:{intent?:string;values?:Slots}={};
+    if(aiOn && catalog.vision && (!draft||issue||service==='village') && !status &&
+      !draft?.editing && !/\d{7}/.test(q) && !directory.test(q) && q.length<=240 &&
+      !form?.choices[current||'']?.includes(q) && current!=='联系电话'){
+      const id=run.current;
+      setBusy(true);
+      try {
+        ai=await post('/assistant',{mode:'extract',text:q,service,field:current,consent:true});
+      } catch { /* Local rules remain available when offline. */ }
+      finally { if(id===run.current) setBusy(false); }
+      if(id!==run.current)return;
+    }
+    const detected=explicit||(['problem','repair'].includes(ai.intent||'')?ai.intent:'');
+    if(!status && (asking.test(q)||ai.intent==='question') && /反馈问题|反映问题|报修/.test(q) && (!draft||service==='village'||issue)){
+      return respond(/报修/.test(q)?'报修时请说清设施、位置和故障，提交前需留电话方便维修人员联系。想办理可以直接说“我要报修”。':'可以直接说“反馈问题”，再告诉我发生了什么、在哪里。选择匿名反馈就不用留电话。');
+    }
+    if(!status && detected && detected!==service && forms[detected] &&
+      (!draft || service==='village' || (issue && /反馈问题|反映问题|设施报修|我要报修/.test(q))) &&
+      !asking.test(q)){
+      return start(detected,q,details(q,detected,forms[detected].choices,ai.intent===detected?ai.values:{}));
+    }
+    if(!draft && ai.intent==='directory') return start('village',q);
+    if(service==='village' && (directory.test(q)||ai.intent==='directory'||/村干部怎么联系/.test(q)|| (asking.test(q)&&cadres.some(c=>q.includes(c.name))))){
+      if(!cadres.length) return start('village','村干部有哪些？');
+      const matches=cadres.filter(c=>q.includes(c.name)||c.role.split(/ · |兼|分管/).some(r=>r&&q.includes(r)));
+      return respond((matches.length?matches:cadres).map(c=>c.name+' · '+c.role+' '+c.phone).join('\n')+'\n想反映问题，可以直接说具体情况。');
+    }
+    if(service==='village' && step===2 && cadres.some(c=>q.includes(c.name))){
+      say(q,true);setText('');setDraft({...draft!,values:{联系对象:cadres.find(c=>q.includes(c.name))!.name}});stage(3);return;
+    }
+    if(draft && step===3 && !choosing && current && !status){
+      if(asking.test(q)||ai.intent==='question'||directory.test(q)){
+        if(service==='problem' && current==='联系电话' && /匿名|不留|电话|手机/.test(q)){
+          respond('匿名反馈无需电话。请选择反馈方式，选匿名后请检查描述里没有个人信息。');
+          setDraft({...draft,editing:'反馈方式'});return;
+        }
+        if(/电话|手机|匿名|联系我/.test(q))return respond(service==='problem'?'选择匿名反馈就不用留电话。如已选实名，可在核对时修改。':'电话用于工作人员回访。只想咨询可以取消办理，不用留电话。');
+        const options=form?.choices[current];
+        return respond(options?'可选：'+options.join('、')+'。':current==='位置'?'可以直接写附近的地标，也可以使用定位。':'这条我先当作咨询，暂时没有足够资料确认。您可以继续填写，或取消办理后换个问题。');
+      }
+      if(issue && form && !draft.editing && ['设施','问题类型','位置','情况说明','故障描述'].includes(current) && q.length<=240){
+        const found=details(q,draft.key,form.choices,ai.intent===service?ai.values:{});
+        const fresh=Object.fromEntries(Object.entries(found).filter(([k])=>!draft.values[k]));
+        if(Object.keys(fresh).length){
+          stopLocator();respond('已记下：'+Object.entries(fresh).map(([k,v])=>k+'：'+v).join('；'));
+          const values={...draft.values,...fresh};
+          setDraft({...draft,values});
+          if(requiredFields(values).every(k=>values[k])) stage(4);
+          return;
+        }
+      }
       answer(q);
       return;
     }
@@ -425,7 +493,6 @@ export default function ChatPage() {
       goHome();
       return;
     }
-    const status = isOrderStatusQuery(q);
     const k =
       Object.keys(keywords).find((k) => keywords[k].test(q)) ||
       recognizeIntent(q) ||
@@ -865,7 +932,7 @@ export default function ChatPage() {
                   {!choosing && current && form.choices[current] && (
                     <div className="answer-choices">
                       {form.choices[current].map((v) => (
-                        <button key={v} onClick={() => answer(v)}>
+                        <button disabled={busy} key={v} onClick={() => answer(v)}>
                           {v}
                         </button>
                       ))}
@@ -947,6 +1014,7 @@ export default function ChatPage() {
                 )}
                 {step === 3 && !choosing && current && (
                   <>
+                    {current==='联系对象' && cadres.map(c=><button disabled={busy} key={c.name+c.role} onClick={()=>answer(c.name)}>{c.name} · {c.role}</button>)}
                     {current === '位置' && (
                       <>
                         <button onClick={locate} disabled={locating}>
@@ -1037,6 +1105,7 @@ export default function ChatPage() {
             )}
           </div>
           {recording && <p className="warning">正在聆听，轻触话筒结束并核对文字</p>}
+          {catalog.vision && <label style={{fontSize:12,textAlign:'center'}}><input type="checkbox" checked={aiOn} disabled={busy} onChange={e=>enableAI(e.target.checked && window.confirm('本页开启后，咨询、报修和反馈文本将发送给配置的第三方 AI 识别。请勿输入隐私信息。是否开启？'))}/> AI 识别办事信息</label>}
           <div className="inputbar">
             <button
               className={'mic ' + (recording ? 'rec' : '')}
