@@ -344,10 +344,6 @@ export default function ChatPage() {
       info('余量只有 ' + draft.item.capacity + ' 份，请减少数量');
       return;
     }
-    if (current === '位置' && /^[\d.,，\s-]+$/.test(val)) {
-      info('请补充街道、门牌或地标，不能只填写坐标');
-      return;
-    }
     stopLocator();
     say(question);
     const values = { ...draft.values, [current]: val };

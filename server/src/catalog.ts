@@ -185,7 +185,6 @@ export function validate(form: Form, raw: Record<string, unknown>) {
     const v = typeof raw?.[k] === 'string' ? (raw[k] as string).trim() : '';
     if (!v || v.length > 240 || (form.choices[k] && !form.choices[k].includes(v)))
       throw Error('请核对' + k);
-    if (k === '位置' && /^[\d.,，\s-]+$/.test(v)) throw Error('请填写街道或地标');
     if (k === contact && !/^(1\d{10}|0\d{2,3}-?\d{7,8})$/.test(v))
       throw Error('请填写正确联系电话');
     if (
