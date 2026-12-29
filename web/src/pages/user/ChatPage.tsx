@@ -504,9 +504,25 @@ export default function ChatPage() {
     }
     if(!draft && ai.intent==='directory') return start('village',q);
     if(service==='village' && (directory.test(q)||ai.intent==='directory'||/村干部怎么联系/.test(q)|| (asking.test(q)&&cadres.some(c=>q.includes(c.name))))){
-      if(!cadres.length) return start('village','村干部有哪些？');
-      const matches=cadres.filter(c=>q.includes(c.name)||c.role.split(/ · |兼|分管/).some(r=>r&&q.includes(r)));
-      return respond((matches.length?matches:cadres).map(c=>c.name+' · '+c.role+' '+c.phone).join('\n')+'\n想反映问题，可以直接说具体情况。');
+      let list=cadres;
+      if(!list.length){
+        const id=++run.current;
+        setBusy(true);
+        try {
+          const village=await api.village();
+          if(id!==run.current)return;
+          list=village.cadres;
+          setCadres(list);
+          if(!list.length)return respond('暂未公布名单，可联系村委：'+village.hotline);
+        } catch {
+          if(id===run.current)respond('暂时无法读取名单，请稍后重试。');
+          return;
+        } finally {
+          if(id===run.current)setBusy(false);
+        }
+      }
+      const matches=list.filter(c=>q.includes(c.name)||c.role.split(/ · |兼|分管/).some(r=>r&&q.includes(r)));
+      return respond((matches.length?matches:list).map(c=>c.name+' · '+c.role+' '+c.phone).join('\n')+'\n想反映问题，可以直接说具体情况。');
     }
     if(service==='village' && step===2 && cadres.some(c=>q.includes(c.name))){
       say(q,true);setText('');setDraft({...draft!,values:{联系对象:cadres.find(c=>q.includes(c.name))!.name}});stage(3);return;
