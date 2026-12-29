@@ -95,9 +95,15 @@ export default function ChatPage() {
     run = useRef(0);
   const form = draft && forms[draft.key],
     home = !lines.length && !draft && !photo;
-  const fields = form
-    ? [...form.fields, ...(draft?.values.反馈方式 === '实名' ? ['联系电话'] : [])]
-    : [];
+  function requiredFields(values: Record<string,string>) {
+    if (!form) return [];
+    const list = form.fields.flatMap(k =>
+      form.choices[k]?.includes('其他') && values[k] === '其他' ? [k, '补充说明'] : [k],
+    );
+    if (values.反馈方式 === '实名') list.push('联系电话');
+    return list;
+  }
+  const fields = requiredFields(draft?.values || {});
   const current = draft?.editing || fields.find((k) => !draft?.values[k]);
   const choosing = form?.resource && !draft?.item;
   const input = useRef<HTMLInputElement>(null);
@@ -347,12 +353,13 @@ export default function ChatPage() {
     stopLocator();
     say(question);
     const values = { ...draft.values, [current]: val };
+    if (form?.choices[current]?.includes('其他') && val !== '其他') delete values.补充说明;
     if (values.反馈方式 === '匿名') delete values.联系电话;
     setText('');
     info('');
     say(val, true);
     setDraft({ ...draft, editing: undefined, values });
-    if (form?.fields.every((k) => values[k]) && (values.反馈方式 !== '实名' || values.联系电话))
+    if (requiredFields(values).every((k) => values[k]))
       stage(4);
   }
   async function submit() {

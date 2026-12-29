@@ -181,7 +181,10 @@ export function samples() {
 }
 export function validate(form: Form, raw: Record<string, unknown>) {
   const fields: Record<string, string> = {};
-  for (const k of form.fields) {
+  const required = form.fields.flatMap(k =>
+    form.choices[k]?.includes('其他') && raw?.[k] === '其他' ? [k, '补充说明'] : [k],
+  );
+  for (const k of required) {
     const v = typeof raw?.[k] === 'string' ? (raw[k] as string).trim() : '';
     if (!v || v.length > 240 || (form.choices[k] && !form.choices[k].includes(v)))
       throw Error('请核对' + k);

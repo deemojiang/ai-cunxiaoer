@@ -397,7 +397,7 @@ export function register(app: Express) {
         extra.length > 16 ||
         (extra && !/^[\u4e00-\u9fa5]+$/.test(extra)) ||
         (extra &&
-          [...forms[s.key].fields, '数量', '年龄', '桌数', '联系电话', '反馈方式', '资源'].includes(
+          [...forms[s.key].fields, '补充说明', '数量', '年龄', '桌数', '联系电话', '反馈方式', '资源'].includes(
             extra,
           ))
       )

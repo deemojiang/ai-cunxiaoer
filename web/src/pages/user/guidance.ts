@@ -59,7 +59,12 @@ export const resourceQuestions: Record<string, string> = {
   redeem: '您想用积分换哪件物品？',
 };
 export function askField(field: string, key: string, answers: Record<string, string>) {
-  const facility = answers.设施 === '其他' ? '设施' : answers.设施;
+  if (field === '补充说明') {
+    if (key === 'problem') return '您想反映的具体是什么问题？比如小区停车难、公共照明不足。';
+    if (key === 'repair') return '需要维修的是什么设施？比如长椅、护栏或公告栏。';
+    return '您想举办什么类型的宴席？比如寿宴、满月宴。';
+  }
+  const facility = answers.设施 === '其他' ? answers.补充说明 : answers.设施;
   if (key === 'repair') {
     if (field === '设施') return '好的，帮您报修。请问是哪类设施出问题了？';
     if (field === '位置') return '这处' + facility + '具体在哪儿？可以发街道、门牌或附近的地标。';
