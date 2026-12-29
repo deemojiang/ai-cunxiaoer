@@ -1071,7 +1071,6 @@ export default function ChatPage() {
               </div>
             )}
             {offer && !draft && <div className="options"><button className="opt" onClick={()=>start(offer.key,'继续办理',offer.values)}>继续办理{forms[offer.key].name}</button></div>}
-            {!home && !draft && !busy && controls(['manual', 'village'])}
             {draft && form && step === 3 && (
               <div className="msg bot" aria-live="polite">
                 <div className="av" />
