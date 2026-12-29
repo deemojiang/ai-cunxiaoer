@@ -42,3 +42,37 @@ export const prompts: Record<string, string> = {
   租约说明: '请说明租期和办理要求，勿提交身份证号。',
   游玩偏好: '您想去哪些地方？可以告诉我兴趣和计划游玩时长。',
 };
+
+export const resourceQuestions: Record<string, string> = {
+  skill: '您想参加哪门培训？',
+  medical: '想预约哪个科室和时段？这里只登记意向，实际号源请向医院确认。',
+  job: '您想应聘哪个岗位？可以输入技能筛选。',
+  meal: '您想订哪一天、哪一餐？',
+  hall: '您想订哪一天的礼堂？请选择午场或晚场。',
+  buy: '您想买哪件商品？',
+  assist: '您想回应哪条邻里求助？',
+  event: '您想报名参加哪场活动？',
+  volunteer: '您想参加哪次志愿服务？',
+  sport: '您想预约哪个场地和时段？',
+  rent: '您想看哪套房子？',
+  visitor: '您对哪条游览路线感兴趣？',
+  redeem: '您想用积分换哪件物品？',
+};
+export function askField(field: string, key: string, answers: Record<string, string>) {
+  const facility = answers.设施 === '其他' ? '设施' : answers.设施;
+  if (key === 'repair') {
+    if (field === '设施') return '好的，帮您报修。请问是哪类设施出问题了？';
+    if (field === '位置') return '这处' + facility + '具体在哪儿？可以发街道、门牌或附近的地标。';
+    if (field === '故障描述')
+      return (
+        facility +
+        '出了什么故障？' +
+        (facility === '路灯' ? '比如灯不亮、一直闪，或者灯杆歪了。' : '请简单说说现场情况。')
+      );
+    if (field === '联系电话') return '维修人员怎么联系您？请留下手机号或带区号的座机。';
+  }
+  if (key === 'sell' && field === '数量') return '准备上架多少份？请填写库存数量。';
+  if (key === 'meal' && field === '取餐人及地址' && answers.取餐方式 === '到店自取')
+    return '请问谁来取餐？';
+  return prompts[field] || '请补充' + field + '，方便工作人员办理。';
+}

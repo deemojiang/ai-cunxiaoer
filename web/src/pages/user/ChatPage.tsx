@@ -1,4 +1,4 @@
-import { prompts } from './guidance';
+import { askField, resourceQuestions } from './guidance';
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import {
@@ -109,11 +109,8 @@ export default function ChatPage() {
     locatingNow(false);
     locationHint('');
   }
-  const question = current
-    ? current === '数量' && draft?.key === 'sell'
-      ? '准备上架多少份？请填写库存数量。'
-      : prompts[current] || '请补充' + current + '，方便工作人员办理。'
-    : '';
+  const question = current && draft ? askField(current, draft.key, draft.values) : '';
+  const resourceQuestion = draft ? resourceQuestions[draft.key] || '您想选择哪一项？' : '';
   const showStepper = step > 0;
   const allKeys = Object.keys(forms);
   const homeKeys = services
@@ -252,7 +249,7 @@ export default function ChatPage() {
     remember(k);
     say(q || f.name, true);
     setDraft({ key: k, values: {}, requestId: crypto.randomUUID() });
-    stage(2);
+    stage(['health', 'village', 'policy'].includes(k) ? 2 : 3);
     if (k === 'landlord') {
       say(
         '可登记租客、变更租约或申请退租，请勿填写证件号码。选择房源发布时，审核通过后房屋位置和租约说明将公开，请使用概略位置。',
@@ -304,21 +301,7 @@ export default function ChatPage() {
       } catch {
         if (id === run.current) info('积分读取失败');
       }
-    } else
-      say(
-        '您要办理「' +
-          f.name +
-          '」吗？由' +
-          f.route +
-          '处理。' +
-          (k === 'medical'
-            ? '仅登记协调意向，不代表医院挂号成功。'
-            : k === 'buy' || k === 'assist'
-              ? '办理完成后留言会转给发布人，请勿留下个人信息。'
-              : k === 'sell' || k === 'help'
-                ? '通过审核后展示商品或互助信息，公开内容请勿填写个人资料。'
-                : ''),
-      );
+    }
   }
   function answer(v: string) {
     if (!draft || !current || choosing || step !== 3) return;
@@ -687,8 +670,12 @@ export default function ChatPage() {
               </div>
             ) : (
               <>
-                <button className="back-btn show" aria-label="返回首页" onClick={goHome}>
-                  <ChatIcon name="back" />
+                <button
+                  className="back-btn show"
+                  aria-label={step === 3 ? '取消办理' : '返回首页'}
+                  onClick={goHome}
+                >
+                  {step === 3 ? '取消' : <ChatIcon name="back" />}
                 </button>
                 <div className="avatar" />
                 <div className="tt">
@@ -716,14 +703,14 @@ export default function ChatPage() {
 
           {showStepper && (
             <div className="stepper">
-              {(['识别', '确认', '采集', '摘要', '生单', '反馈'] as const).map((lbl, i) => {
-                const n = i + 1;
+              {(['填写信息', '核对信息', '提交申请', '查看结果'] as const).map((lbl, i) => {
+                const n = i + 3;
                 return (
                   <div
                     key={lbl}
-                    className={`step ${step === n ? 'active' : ''} ${step > n ? 'done' : ''}`}
+                    className={`step ${Math.max(step, 3) === n ? 'active' : ''} ${step > n ? 'done' : ''}`}
                   >
-                    <div className="circle">{n}</div>
+                    <div className="circle">{i + 1}</div>
                     <div className="lbl">{lbl}</div>
                   </div>
                 );
@@ -861,32 +848,28 @@ export default function ChatPage() {
               </div>
             )}
             {!home && !draft && !busy && controls(['manual', 'village'])}
-            {draft && form && step >= 2 && step <= 4 && (
+            {draft && form && step === 3 && (
               <div className="msg bot" aria-live="polite">
                 <div className="av" />
                 <div className="bubble">
-                  {step === 2 ? (
-                    <>
-                      <strong>办理前请准备</strong>
-                      <br />
-                      {form.resource ? '先选择资源，再填写' : '依次填写'}
-                      {fields.join('、')}。最后核对确认才会提交。
-                    </>
-                  ) : step === 4 ? (
-                    '信息已收齐，请逐项核对。点任意一项就能修改。'
-                  ) : choosing ? (
-                    '请先选一项可用资源。可以输入关键词筛选，余量为 0 的项目暂时不能选。'
-                  ) : (
-                    <>
-                      <strong>
-                        {form.name} · 第 {fields.indexOf(current!) + 1} / {fields.length} 项
-                      </strong>
-                      <br />
-                      {question}
-                      <button className="read" onClick={() => speak(question)}>
-                        朗读
-                      </button>
-                    </>
+                  {choosing ? resourceQuestion : question}
+                  <button
+                    className="read"
+                    onClick={() => speak(choosing ? resourceQuestion : question)}
+                  >
+                    朗读
+                  </button>
+                  {!choosing && current && form.choices[current] && (
+                    <div className="answer-choices">
+                      {form.choices[current].map((v) => (
+                        <button key={v} onClick={() => answer(v)}>
+                          {v}
+                        </button>
+                      ))}
+                      {current === '反馈方式' && (
+                        <small>匿名时请勿在内容或图片中留下身份信息。</small>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>
@@ -926,7 +909,6 @@ export default function ChatPage() {
                 )}
                 {step === 3 && choosing && (
                   <>
-                    <h3>选择资源 · 演示排期</h3>
                     {draft.key === 'job' && (
                       <p>输入擅长的技能筛选岗位，登记后由村委按授权范围对接。</p>
                     )}
@@ -942,6 +924,7 @@ export default function ChatPage() {
                         className="resource"
                         disabled={!r.capacity}
                         onClick={() => {
+                          say(resourceQuestion);
                           say(r.date + ' ' + r.title, true);
                           setDraft({ ...draft, item: r });
                           search('');
@@ -961,15 +944,6 @@ export default function ChatPage() {
                 )}
                 {step === 3 && !choosing && current && (
                   <>
-                    <h3>
-                      请填写{current}
-                      {current === '希望办理日期' ? '（YYYY-MM-DD）' : ''}
-                    </h3>
-                    {form.choices[current]?.map((v) => (
-                      <button key={v} onClick={() => answer(v)}>
-                        {v}
-                      </button>
-                    ))}
                     {current === '位置' && (
                       <>
                         <button onClick={locate} disabled={locating}>
@@ -1003,12 +977,14 @@ export default function ChatPage() {
                       <button onClick={() => answer('不调整')}>不调整</button>
                     )}
                     {current === '给卖家的留言' && <button onClick={() => answer('无')}>无</button>}
-                    {current === '反馈方式' && <p>匿名时请勿在内容或图片中留下身份信息。</p>}
                   </>
                 )}
                 {step === 4 && (
                   <>
-                    <h3>核对{form.name}申请</h3>
+                    <div className="summary-head">
+                      <h3>核对{form.name}申请</h3>
+                      <small>点选内容可修改</small>
+                    </div>
                     {draft.item && (
                       <p>
                         {draft.item.date} {draft.item.title}{' '}
@@ -1021,7 +997,8 @@ export default function ChatPage() {
                     )}
                     {fields.map((k) => (
                       <button
-                        className="resource"
+                        className="summary-line"
+                        aria-label={'修改' + k + '，' + draft.values[k]}
                         key={k}
                         onClick={() => {
                           stage(3);
@@ -1030,18 +1007,23 @@ export default function ChatPage() {
                           info('');
                         }}
                       >
-                        {k} · {draft.values[k]}　修改
+                        <span>{k}</span>
+                        <strong>{draft.values[k]}</strong>
                       </button>
                     ))}
-                    <p>
-                      派至{form.route}，仅供演示，请勿填写真实隐私数据。{photo ? '附图 1 张' : ''}
+                    <p className="summary-foot">
+                      提交后由{form.route}处理。
+                      {['sell', 'help'].includes(draft.key) &&
+                        '审核通过后将公开展示，请勿在公开内容中填写个人信息。'}
+                      {['buy', 'assist'].includes(draft.key) && '留言将转达给发布人。'}
+                      {photo ? '附图 1 张' : ''}
                     </p>
                     <button className="primary" onClick={submit}>
                       确认提交
                     </button>
                   </>
                 )}
-                {step !== 5 && <button onClick={goHome}>取消办理</button>}
+                {(step === 2 || step === 4) && <button onClick={goHome}>取消办理</button>}
               </div>
             )}
             {busy && <p role="status">正在处理…</p>}
